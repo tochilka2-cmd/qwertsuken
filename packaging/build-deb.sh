@@ -40,9 +40,9 @@ chmod 644 "$ROOT/usr/share/applications/$PKG.desktop"
 
 install -m644 LICENSE "$ROOT/usr/share/doc/$PKG/copyright"
 { echo "$PKG ($VER) unstable; urgency=low"; echo; echo "  * Release $VER, see https://github.com/tochilka2-cmd/qwertsuken/releases"; echo
-  echo " -- vik <tochilka2-cmd@users.noreply.github.com>  $(date -R)"; } | gzip -9n > "$ROOT/usr/share/doc/$PKG/changelog.Debian.gz"
+  echo " -- vik <tochilka2-cmd@users.noreply.github.com>  $(date -R)"; } | gzip -9n > "$ROOT/usr/share/doc/$PKG/changelog.gz"
 gzip -9n < packaging/qwertsuken.1 > "$ROOT/usr/share/man/man1/$PKG.1.gz"
-chmod 644 "$ROOT/usr/share/man/man1/$PKG.1.gz" "$ROOT/usr/share/doc/$PKG/changelog.Debian.gz"
+chmod 644 "$ROOT/usr/share/man/man1/$PKG.1.gz" "$ROOT/usr/share/doc/$PKG/changelog.gz"
 
 SIZE=$(du -sk "$ROOT/usr" | cut -f1)
 cat > "$ROOT/DEBIAN/control" <<CTRL
