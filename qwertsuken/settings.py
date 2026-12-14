@@ -66,7 +66,7 @@ class SettingsPanel(Gtk.Box):
         self.pack_start(self.nb, True, True, 0)
         for title, build in (("Основное", self._main), ("Клавиши", self._keys),
                              ("Программы", self._apps), ("Слова", self._words),
-                             ("Журнал", self._about)):
+                             ("Буфер обмена", self._clipboard), ("Журнал", self._about)):
             self.nb.append_page(build(), Gtk.Label(label=title))
 
     # --- Основное ----------------------------------------------------------
@@ -430,6 +430,117 @@ class SettingsPanel(Gtk.Box):
                 result = km.render(src, km.group_for(lang))
             self._le_store.append([typed, result, LANG_NAMES.get(lang, lang)])
 
+    # --- Буфер обмена -----------------------------------------------------
+    def _clipboard(self):
+        p = _page()
+        cfg = self.sw.cfg
+        p.pack_start(_row("История буфера обмена",
+                          "Скопированный текст запоминается. Хранится только в памяти: "
+                          "на диск не пишется, после перезапуска история пустая.",
+                          self._switch(cfg.get("clip_history", True),
+                                       lambda v: self.sw.set_option("clip_history", v))), False, False, 0)
+        p.pack_start(_row("Запоминать выделенный текст",
+                          "Выделенное мышью или клавиатурой тоже попадает в историю. "
+                          "Сам буфер обмена не меняется — Ctrl+V работает как обычно.",
+                          self._switch(cfg.get("clip_selections", True),
+                                       lambda v: self.sw.set_option("clip_selections", v))), False, False, 0)
+
+        self._clip_key = Gtk.Label(label=self._accel_label(cfg.get("clip_hotkey") or "<Super>v"))
+        self._clip_key.get_style_context().add_class("pk-key")
+        change = Gtk.Button(label="Изменить…")
+        change.connect("clicked", self._capture_clip_hotkey)
+        hk = Gtk.Box(spacing=10)
+        hk.pack_start(self._clip_key, False, False, 0)
+        hk.pack_start(change, False, False, 0)
+        p.pack_start(_row("Открыть историю", "Окно появляется у курсора мыши. Выбранное "
+                          "вставляется туда, где ты печатал.", hk), False, False, 0)
+
+        size = Gtk.SpinButton.new_with_range(5, 200, 5)
+        size.set_value(int(cfg.get("clip_size", 50)))
+        size.connect("value-changed", lambda w: self.sw.set_option("clip_size", int(w.get_value())))
+        p.pack_start(_row("Сколько записей помнить", None, size), False, False, 0)
+
+        p.pack_start(Gtk.Separator(), False, False, 4)
+        bottom = Gtk.Box(spacing=8)
+        self._clip_count = _label("", "pk-hint")
+        bottom.pack_start(self._clip_count, True, True, 0)
+        clear = Gtk.Button(label="Очистить историю")
+        clear.connect("clicked", self._clear_clip)
+        bottom.pack_end(clear, False, False, 0)
+        p.pack_start(bottom, False, False, 0)
+        p.pack_start(_label("Пароли из менеджеров паролей и текст из программ-исключений "
+                            "(вкладка «Программы») в историю не попадают.", "pk-hint"), False, False, 0)
+        if self.sw.clip:
+            self.sw.clip.listeners.append(lambda: GLib.idle_add(self._update_clip_count))
+        self._update_clip_count()
+        return p
+
+    @staticmethod
+    def _accel_label(accel):
+        key, mods = Gtk.accelerator_parse(accel)
+        return Gtk.accelerator_get_label(key, mods) if key else accel
+
+    def _update_clip_count(self):
+        n = len(self.sw.clip.history.items) if self.sw.clip else 0
+        self._clip_count.set_text(f"Сейчас в истории: {n}")
+        return False
+
+    def _clear_clip(self, *_):
+        if self.sw.clip:
+            self.sw.clip.history.clear()
+            self.sw.clip._changed()
+        self._update_clip_count()
+
+    def _capture_clip_hotkey(self, _btn):
+        dlg = Gtk.Dialog(title="Клавиша истории буфера", transient_for=self.get_toplevel(), modal=True)
+        dlg.add_button("Отмена", Gtk.ResponseType.CANCEL)
+        area = dlg.get_content_area()
+        area.set_border_width(18)
+        area.set_spacing(8)
+        area.pack_start(_label("Нажми сочетание клавиш, например Super+V или Ctrl+Alt+H.", "pk-title"),
+                        False, False, 0)
+        area.pack_start(_label("Нужна хотя бы одна из клавиш Super, Ctrl или Alt.", "pk-hint"), False, False, 0)
+        err = _label("", "pk-hint")
+        area.pack_start(err, False, False, 0)
+        result = {}
+
+        def on_key(_w, ev):
+            name = self.sw.kc_name.get(ev.hardware_keycode, "")
+            if name == "Escape":
+                dlg.response(Gtk.ResponseType.CANCEL)
+                return True
+            if name.startswith(("Shift", "Control", "Alt", "Super", "Meta", "ISO_Level3")):
+                return True        # ждём основную клавишу
+            super_on = bool(ev.state & (Gdk.ModifierType.SUPER_MASK | Gdk.ModifierType.MOD4_MASK))
+            mods = ev.state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK
+                               | Gdk.ModifierType.SHIFT_MASK)
+            if super_on:
+                mods |= Gdk.ModifierType.SUPER_MASK
+            if not (super_on or mods & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK)):
+                err.set_text("Нужна клавиша Super, Ctrl или Alt.")
+                return True
+            # имя клавиши в латинской раскладке, чтобы сочетание работало в любой
+            keyval = Gdk.keyval_from_name(name) if name else ev.keyval
+            result["accel"] = Gtk.accelerator_name(keyval, mods)
+            dlg.response(Gtk.ResponseType.OK)
+            return True
+
+        dlg.connect("key-press-event", on_key)
+        dlg.show_all()
+        if self.sw.clip:
+            self.sw.clip.rebind(suspend=True)
+        self.sw.suspended = True
+        try:
+            resp = dlg.run()
+        finally:
+            self.sw.suspended = False
+            dlg.destroy()
+        if resp == Gtk.ResponseType.OK and result.get("accel"):
+            self.sw.set_option("clip_hotkey", result["accel"])
+            self._clip_key.set_text(self._accel_label(result["accel"]))
+        elif self.sw.clip:
+            self.sw.clip.rebind()
+
     # --- Журнал ------------------------------------------------------------
     def _about(self):
         p = _page()
@@ -478,7 +589,7 @@ def show_settings(sw):
         _window.present()
         return _window
     win = Gtk.Window(title="Qwertsuken — настройки")
-    win.set_default_size(620, 480)
+    win.set_default_size(680, 500)
     win.set_icon_from_file(store.ICON)
     win.add(SettingsPanel(sw))
 

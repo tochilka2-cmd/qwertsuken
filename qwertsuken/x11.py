@@ -252,6 +252,15 @@ class WindowTools:
                 return c
         return None
 
+    def active_class(self):
+        try:
+            p = self.root.get_full_property(self.d.intern_atom("_NET_ACTIVE_WINDOW"), X.AnyPropertyType)
+            if not p or not len(p.value) or not p.value[0]:
+                return ""
+            return self._wm_class(self.d.create_resource_object("window", p.value[0])) or ""
+        except Exception:
+            return ""
+
     def open_windows(self):
         """[(wm_class, заголовок)] открытых окон."""
         out, seen = [], set()

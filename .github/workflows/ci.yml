@@ -11,4 +11,4 @@ jobs:
       - name: Dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon0 libhunspell-1.7-0 hunspell-en-us hunspell-ru hunspell-uk
       - name: Detector tests
-        run: python3 tests/test_detector.py
+        run: python3 tests/test_detector.py && python3 tests/test_cliphistory.py

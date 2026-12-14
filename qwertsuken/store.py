@@ -24,6 +24,10 @@ DEFAULT_CONFIG = {
     "double_shift": True,             # то же по двойному нажатию Shift
     "selection_hotkey": True,         # Shift + hotkey: перевести выделенный текст
     "sound": False,                   # щелчок при автоисправлении
+    "clip_history": True,             # история буфера обмена (только в памяти)
+    "clip_selections": True,          # выделенный текст тоже попадает в историю
+    "clip_hotkey": "<Super>v",        # окно истории
+    "clip_size": 50,                  # сколько записей помнить
     "excluded_apps": [],              # WM_CLASS окон, где ничего не трогаем
     "key_delay_ms": 1,                # пауза между вводимыми нажатиями
 }
@@ -86,15 +90,20 @@ def autostart_enabled():
     return os.path.exists(AUTOSTART_FILE)
 
 
+def command_line(*args):
+    """Команда запуска программы (установленной или из папки проекта)."""
+    extra = "".join(" " + a for a in args)
+    if INSTALLED:
+        return "qwertsuken" + extra
+    return f"sh -c 'cd \"{PROJECT_DIR}\" && exec {sys.executable} -m qwertsuken{extra}'"
+
+
 def set_autostart(on):
     if not on:
         if os.path.exists(AUTOSTART_FILE):
             os.remove(AUTOSTART_FILE)
         return
-    if INSTALLED:
-        exec_line, icon = "qwertsuken", "qwertsuken"
-    else:   # запуск из папки проекта
-        exec_line, icon = f"sh -c 'cd \"{PROJECT_DIR}\" && exec {sys.executable} -m qwertsuken'", ICON
+    exec_line, icon = command_line(), ("qwertsuken" if INSTALLED else ICON)
     _atomic_write(AUTOSTART_FILE, f"""[Desktop Entry]
 Type=Application
 Name=Qwertsuken

@@ -54,7 +54,7 @@ Priority: optional
 Maintainer: vik <tochilka2-cmd@users.noreply.github.com>
 Installed-Size: $SIZE
 Depends: python3 (>= 3.10), python3-xlib, python3-gi, gir1.2-gtk-3.0, gir1.2-xapp-1.0, libx11-6, libxtst6, libxkbcommon0, libhunspell-1.7-0, hunspell-en-us, hunspell-ru
-Recommends: hunspell-uk, pulseaudio-utils
+Recommends: hunspell-uk, pulseaudio-utils, gir1.2-keybinder-3.0
 Homepage: https://github.com/tochilka2-cmd/qwertsuken
 Description: automatic keyboard layout switcher for X11 (EN/RU/UA)
  Qwertsuken notices a word typed in the wrong keyboard layout

@@ -16,23 +16,23 @@ from . import __version__, store
 from .daemon import Switcher
 
 
-def ask_running_instance():
-    """Уже запущенный экземпляр: попросить его открыть настройки. True — получилось.
-    Он может ещё загружать словари (пара секунд) — поэтому несколько попыток."""
+def ask_running_instance(command=b"settings", tries=12):
+    """Уже запущенный экземпляр: передать ему команду (открыть настройки или историю буфера).
+    True — получилось. Он может ещё загружать словари (пара секунд) — поэтому несколько попыток."""
     import time
-    for _ in range(12):
+    for _ in range(tries):
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
                 s.settimeout(2)
                 s.connect(store.SOCKET_FILE)
-                s.sendall(b"settings\n")
+                s.sendall(command + b"\n")
             return True
         except OSError:
             time.sleep(0.5)
     return False
 
 
-def listen_commands(on_settings):
+def listen_commands(handlers):
     """Сокет для команд от повторного запуска (пункт меню приложений)."""
     try:
         os.unlink(store.SOCKET_FILE)
@@ -49,8 +49,9 @@ def listen_commands(on_settings):
             with conn:
                 conn.settimeout(2)
                 try:
-                    if conn.recv(64).strip() == b"settings":
-                        on_settings()
+                    handler = handlers.get(conn.recv(64).strip())
+                    if handler:
+                        handler()
                 except OSError:
                     pass
     threading.Thread(target=loop, name="commands", daemon=True).start()
@@ -83,6 +84,17 @@ def run_tray(sw, show_settings_now=False):
     item_toggle = Gtk.CheckMenuItem(label="Автопереключение")
     h = item_toggle.connect("toggled", lambda it: sw.set_enabled(it.get_active()))
     menu.append(item_toggle)
+    try:
+        from .clipboard import ClipboardManager
+        sw.clip = ClipboardManager(sw)
+    except Exception as e:  # история буфера не должна ломать переключатель
+        print("qwertsuken: история буфера недоступна:", e)
+    if sw.clip:
+        accel = sw.cfg.get("clip_hotkey") or "<Super>v"
+        key, mods = Gtk.accelerator_parse(accel)
+        item_clip = Gtk.MenuItem(label="История буфера — " + Gtk.accelerator_get_label(key, mods))
+        item_clip.connect("activate", lambda *_: GLib.timeout_add(200, lambda: sw.clip.show_popup() and False))
+        menu.append(item_clip)
     item_settings = Gtk.MenuItem(label="Настройки…")
     item_settings.connect("activate", open_settings)
     menu.append(item_settings)
@@ -98,7 +110,10 @@ def run_tray(sw, show_settings_now=False):
     sw.listeners.append(lambda: GLib.idle_add(refresh))
     refresh()
     try:
-        listen_commands(lambda: GLib.idle_add(lambda: (open_settings(), False)[1]))
+        listen_commands({
+            b"settings": lambda: GLib.idle_add(lambda: (open_settings(), False)[1]),
+            b"clipboard": lambda: GLib.idle_add(lambda: (sw.clip and sw.clip.show_popup(), False)[1]),
+        })
     except OSError as e:
         print("qwertsuken: сокет команд недоступен:", e)
     if show_settings_now:
@@ -134,6 +149,7 @@ def main():
     ap.add_argument("--no-tray", action="store_true", help="без иконки в трее")
     ap.add_argument("--debug", action="store_true", help="печатать решения в терминал")
     ap.add_argument("--settings", action="store_true", help="открыть окно настроек")
+    ap.add_argument("--clipboard", action="store_true", help="открыть историю буфера обмена")
     ap.add_argument("--version", action="version", version=f"qwertsuken {__version__}")
     ap.add_argument("--settings-shot", metavar="DIR", help=argparse.SUPPRESS)
     args = ap.parse_args()
@@ -141,6 +157,9 @@ def main():
     if args.settings_shot:              # служебное: отрисовать вкладки настроек в PNG
         settings_shot(args.settings_shot)
         return
+
+    if args.clipboard:                  # из сочетания клавиш рабочего стола
+        sys.exit(0 if ask_running_instance(b"clipboard", tries=2) else 1)
 
     store.migrate_from_perekluk()
     lock = open(os.path.join(os.path.dirname(store.LOG_FILE), "qwertsuken.lock"), "w")

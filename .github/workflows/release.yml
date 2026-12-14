@@ -17,7 +17,7 @@ jobs:
           test "v$VER" = "$GITHUB_REF_NAME" || { echo "Метка $GITHUB_REF_NAME не совпадает с версией $VER"; exit 1; }
           echo "VER=$VER" >> "$GITHUB_ENV"
       - name: Tests
-        run: python3 tests/test_detector.py
+        run: python3 tests/test_detector.py && python3 tests/test_cliphistory.py
       - name: Build .deb
         run: packaging/build-deb.sh
       - name: Lintian

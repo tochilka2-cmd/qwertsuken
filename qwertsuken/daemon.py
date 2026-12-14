@@ -71,6 +71,8 @@ class Switcher:
         self.shift_clean = False   # между нажатием и отпусканием Shift не было других клавиш
         self.pending_selection = False  # Shift+Pause: ждём отпускания Shift
         self.listeners = []        # колбэки для иконки
+        self.option_listeners = []  # колбэки (ключ, значение) при смене настройки
+        self.clip = None            # история буфера (создаётся вместе с треем)
         self._delay = max(0, float(self.cfg.get("key_delay_ms", 1))) / 1000
         self._kc = self._find_keycodes()
         self.recorder = Recorder(self.on_event)
@@ -113,6 +115,8 @@ class Switcher:
             self.reset()
         elif key == "key_delay_ms":
             self._delay = max(0, float(value)) / 1000
+        for cb in self.option_listeners:
+            cb(key, value)
         self._notify()
 
     def set_enabled(self, value):
@@ -154,6 +158,21 @@ class Switcher:
         wrong = "en" if lang != "en" else (self.det.last_cyr or "ru")
         g = self.km.group_for(wrong)
         return (self.km.render(keys, g), lang) if g is not None else None
+
+    def paste_keys(self, terminal=False):
+        """Нажать Ctrl+V (в терминале Ctrl+Shift+V) — для вставки из истории буфера."""
+        ctrl, shift = self._kc["Control_L"], self._kc["Shift_L"]
+        v = self.km.key_for("v", 0)
+        if not v:
+            return
+        self._press(ctrl, True)
+        if terminal:
+            self._press(shift, True)
+        self._tap(v[0])
+        if terminal:
+            self._press(shift, False)
+        self._press(ctrl, False)
+        self.reset()
 
     def play_sound(self):
         if self.cfg.get("sound") and os.path.exists(SOUND_FILE):
