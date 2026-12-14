@@ -1,0 +1,126 @@
+"""Тесты детектора: python3 -m pytest tests/  (или python3 tests/test_detector.py).
+
+Фразы прогоняются по словам с контекстом — так же, как это делает демон.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from perekluk.dicts import load_dictionaries
+from perekluk.detector import Detector
+from perekluk.keymap import Keymap
+
+KM = Keymap("us,ru,ua,us")
+DICTS = load_dictionaries(["en", "ru", "uk"])
+EN, RU, UA = 0, 1, 2
+
+
+def run(sentence, meant, typed_in):
+    """Человек хотел sentence в раскладке meant, а набирал в typed_in. Что получится."""
+    d = Detector(KM, DICTS)
+    group = typed_in
+    out = []
+    untouched = []  # [(keys, group)] слова подряд, которые не исправляли
+    for w in sentence.split():
+        keys = KM.keys_for(w, meant)
+        r = d.decide(keys, group)
+        if r:
+            k = d.retro_count(untouched, r)
+            for i in range(k):  # как демон: перепечатать и предыдущие слова
+                pk, _ = untouched[len(untouched) - k + i]
+                out[len(out) - k + i] = KM.render(pk, r.group)
+            group = r.group  # демон переключает раскладку, дальше слова идут уже в ней
+            d.note_word(r.lang)
+            out.append(KM.render(keys, r.group))
+            untouched = []
+        else:
+            d.note_word(d.classify(keys, group))
+            out.append(KM.render(keys, group))
+            untouched.append((keys, group))
+    return " ".join(out)
+
+
+def test_ru_typed_in_en():
+    s = ("главная задача безошибочно переключать раскладку с русского на английский "
+         "чтобы я об этом даже не думал")
+    assert run(s, RU, EN) == s
+
+
+def test_ru_short_start():
+    s = "я не знаю как это сделать"
+    assert run(s, RU, EN) == s
+
+
+def test_en_typed_in_ru():
+    s = "please send me the report today it is about the Linux keyboard layout switcher"
+    assert run(s, EN, RU) == s
+
+
+def test_correct_text_untouched():
+    for s, g in [("git commit sudo apt install python ok yes the and for with on in at to it is",
+                  EN),
+                 ("привет мир как дела это не то в и я с к о у", RU),
+                 ("qwerty asdf xyzzy nginx kubectl wget localhost teh recieve", EN)]:
+        assert run(s, g, g) == s
+
+
+def test_user_sentence_from_chat():
+    """Первое сообщение пользователя, как оно было набрано (вместе с его опечатками)."""
+    raw = ("kfdyfz pflfxf ,tpijdyj gthtrk.xfnm hfcrkflre c hecrjuj yf fyukbcrbq "
+           "xnj,s z j, 'njv lf;t yt levfk")
+    assert run(raw, EN, EN) == ("лавная задача безшовно переключать раскладку с руского на "
+                                "англиский чтобы я об этом даже не думал")
+
+
+def test_url_and_code_untouched():
+    d = Detector(KM, DICTS)
+    for w in ["google.com", "user@mail.ru", "x86_64", "v1.6.0", "ls -la"]:
+        assert d.decide(KM.keys_for(w, EN), EN) is None, w
+
+
+def test_exception_learned():
+    d = Detector(KM, DICTS)
+    keys = KM.keys_for("ghbdtn", EN)
+    assert d.decide(keys, EN)
+    d.exceptions.add("ghbdtn")
+    assert d.decide(keys, EN) is None
+
+
+def test_learned_word_forced():
+    d = Detector(KM, DICTS)
+    keys = KM.keys_for("qwer", EN)
+    assert d.decide(keys, EN) is None
+    d.learned["qwer"] = "ru"
+    r = d.decide(keys, EN)
+    assert r and r.word == "йцук"
+
+
+def test_convert_selection_text():
+    d = Detector(KM, DICTS)
+    assert d.convert_text("Ghbdtn? rfr ltkf&")[2] == "Привет, как дела?"
+    assert d.convert_text("Руддщ цщкдв 123!")[2] == "Hello world 123!"
+    assert d.convert_text("ghbdtn\nvbh")[2] == "привет\nмир"
+    assert d.convert_text("12345") is None
+    assert d.convert_text("привет ☺") is None
+
+
+def test_ukrainian_if_dictionary_installed():
+    if "uk" not in DICTS:
+        print("     (uk_UA словаря нет — пропуск; sudo apt install hunspell-uk)")
+        return
+    s = "привіт як справи сьогодні гарна погода"
+    assert run(s, UA, EN) == s
+
+
+if __name__ == "__main__":
+    fails = 0
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            try:
+                fn()
+                print("ok  ", name)
+            except AssertionError as e:
+                fails += 1
+                print("FAIL", name, e)
+    sys.exit(1 if fails else 0)

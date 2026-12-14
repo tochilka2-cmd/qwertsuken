@@ -1,0 +1,494 @@
+"""Логика переключателя: копит нажатия текущего слова, на пробеле решает и исправляет."""
+import json
+import os
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+
+from .detector import Detector
+from .dicts import load_dictionaries
+from .keymap import Keymap
+from .x11 import CinnamonLayouts, Output, Query, Recorder
+
+CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "perekluk")
+CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
+EXCEPTIONS_FILE = os.path.join(CONFIG_DIR, "exceptions.txt")
+LEARNED_FILE = os.path.join(CONFIG_DIR, "learned.tsv")
+
+DEFAULT_CONFIG = {
+    "enabled": True,
+    "hotkey": "Pause",            # исправить/отменить последнее слово
+    "double_shift": True,         # то же по двойному нажатию Shift
+    "excluded_apps": [],          # WM_CLASS окон, где ничего не трогаем, напр. "KeePassXC"
+    "key_delay_ms": 1,            # пауза между вводимыми нажатиями (IBus теряет слишком быстрые)
+}
+
+MODIFIER_NAMES = {"Control_L", "Control_R", "Alt_L", "Alt_R", "Super_L", "Super_R", "Meta_L",
+                  "Meta_R", "ISO_Level3_Shift", "Hyper_L", "Hyper_R"}
+SHIFT_NAMES = {"Shift_L", "Shift_R"}
+DOUBLE_SHIFT_WINDOW = 0.4
+
+
+@dataclass
+class Word:
+    keys: list
+    group: int                    # в какой раскладке слово сейчас на экране
+    corrected: bool = False
+    orig_group: int = None        # до автоисправления (для отмены)
+
+
+@dataclass
+class State:
+    buf: list = field(default_factory=list)   # [(keycode, shift)] текущего слова
+    buf_group: int = 0
+    words: list = field(default_factory=list)  # слова подряд, каждое + один пробел
+    win: int = 0                               # окно, где набирались эти слова
+
+
+def load_config():
+    cfg = dict(DEFAULT_CONFIG)
+    try:
+        with open(CONFIG_FILE, encoding="utf-8") as f:
+            cfg.update(json.load(f))
+    except FileNotFoundError:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+    except (OSError, ValueError) as e:
+        print("perekluk: config.json не прочитан, беру настройки по умолчанию:", e)
+    return cfg
+
+
+def load_exceptions():
+    try:
+        with open(EXCEPTIONS_FILE, encoding="utf-8") as f:
+            return {l.strip().lower() for l in f if l.strip()}
+    except FileNotFoundError:
+        return set()
+
+
+def load_learned():
+    out = {}
+    try:
+        with open(LEARNED_FILE, encoding="utf-8") as f:
+            for line in f:
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) == 2 and parts[0]:
+                    out[parts[0]] = parts[1] or None
+    except FileNotFoundError:
+        pass
+    return {k: v for k, v in out.items() if v}   # пустой язык = слово «разучено»
+
+
+class Switcher:
+    def __init__(self, debug=False):
+        self.debug = debug
+        self.cfg = load_config()
+        self.enabled = bool(self.cfg["enabled"])
+        self.query = Query()
+        rules, model, layout, variant, options = self.query.xkb_names()
+        self.km = Keymap(layout or "us,ru", variant, model or "pc105", rules or "evdev", options)
+        langs = {self.km.lang(g) for g in range(len(self.km.layouts))} - {None}
+        self.dicts = load_dictionaries(sorted(langs))
+        missing = langs - set(self.dicts)
+        if missing:
+            print("perekluk: нет словарей hunspell для", ", ".join(sorted(missing)),
+                  "— поставь: sudo apt install", " ".join(
+                      {"uk": "hunspell-uk", "ru": "hunspell-ru", "en": "hunspell-en-us"}[l]
+                      for l in sorted(missing)))
+        self.det = Detector(self.km, self.dicts, load_exceptions(), load_learned())
+        self.out = Output()
+        if CinnamonLayouts.available():
+            try:
+                self.out.set_backend(CinnamonLayouts(self.km.layouts))
+            except Exception as e:
+                print("perekluk: D-Bus Cinnamon недоступен, переключаю через XKB:", e)
+        self.st = State()
+        self.expected = deque()
+        self.expected_at = 0.0
+        self.fix = None
+        self.mods = set()
+        self.shift = set()
+        self.last_shift_tap = 0.0
+        self.shift_clean = False   # между нажатием и отпусканием Shift не было других клавиш
+        self.pending_selection = False  # Shift+Pause: ждём отпускания Shift
+        self.listeners = []        # колбэки для иконки
+        self._delay = max(0, float(self.cfg.get("key_delay_ms", 4))) / 1000
+        self._kc = self._find_keycodes()
+        self.recorder = Recorder(self.on_event)
+
+    # --- служебное ---------------------------------------------------------
+    def _find_keycodes(self):
+        names = {}
+        for kc in range(8, 256):
+            n = self.km.keysym_name(kc, 0, 0)
+            if n and n not in names:
+                names[n] = kc
+        self.kc_name = {kc: self.km.keysym_name(kc, 0, 0) for kc in range(8, 256)}
+        return names
+
+    def log(self, *a):
+        if self.debug:
+            print("perekluk:", *a, flush=True)
+
+    def set_enabled(self, value):
+        self.enabled = value
+        self.cfg["enabled"] = value
+        try:
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(self.cfg, f, ensure_ascii=False, indent=2)
+        except OSError:
+            pass
+        self.reset()
+        for cb in self.listeners:
+            cb()
+
+    def reset(self):
+        self.st.buf = []
+        self.st.words = []
+
+    def add_exception(self, text):
+        text = text.lower()
+        self.det.exceptions.add(text)
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        with open(EXCEPTIONS_FILE, "a", encoding="utf-8") as f:
+            f.write(text + "\n")
+
+    def learn(self, text, lang):
+        """Запомнить: набранное text всегда переводить в lang (lang=None — забыть)."""
+        text = text.lower()
+        if lang:
+            self.det.learned[text] = lang
+        elif self.det.learned.pop(text, None) is None:
+            return
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        with open(LEARNED_FILE, "a", encoding="utf-8") as f:
+            f.write(f"{text}\t{lang or ''}\n")
+
+    def excluded(self):
+        ex = self.cfg.get("excluded_apps") or []
+        return bool(ex) and self.query.active_wm_class() in ex
+
+    # --- ввод --------------------------------------------------------------
+    # Наши нажатия приходят обратно через XRecord вперемешку с физическими.
+    # self.expected — очередь наших событий: так мы отличаем свои от чужих.
+    # self.fix — модель хвоста строки на экране на время исправления: если пользователь
+    # успел нажать клавишу посреди исправления, её буква попала в середину, и после
+    # исправления мы переносим её в конец (и уже в нужной раскладке).
+
+    def _press(self, kc, press):
+        self.out.key(kc, press)
+        self.expected.append(("press" if press else "release", kc))
+        self.expected_at = time.monotonic()
+        self.out.sync()
+        if self._delay:
+            time.sleep(self._delay)
+
+    def _tap(self, kc):
+        self._press(kc, True)
+        self._press(kc, False)
+
+    def _type(self, keys):
+        shift_kc = self._kc["Shift_L"]
+        for kc, sh in keys:
+            if sh:
+                self._press(shift_kc, True)
+            self._tap(kc)
+            if sh:
+                self._press(shift_kc, False)
+
+    def _rewrite(self, tail, group, pieces):
+        """tail: [(kc, shift, group)] — что сейчас в конце строки (будет стёрто);
+        pieces: [(keys, с_пробелом)] — что напечатать вместо этого в группе group."""
+        space = self._kc["space"]
+        desired = []
+        for keys, with_space in pieces:
+            desired += list(keys)
+            if with_space:
+                desired.append((space, False))
+        self.fix = {"model": list(tail), "group": group, "old_group": self.out.get_group(),
+                    "desired": desired, "typed": False, "inj_shift": False,
+                    "intruders": [], "broken": False}
+        # Cinnamon переключает раскладку ~40 мс — делаем это параллельно со стиранием
+        switcher = threading.Thread(target=self.out.request_group, args=(group,), daemon=True)
+        switcher.start()
+        for _ in range(len(tail)):
+            self._tap(self._kc["BackSpace"])
+        switcher.join(1.0)
+        if not self.out.wait_group(group):
+            self.log("раскладка не переключилась вовремя")
+        self._type(desired)
+
+    def _model_ours(self, kind, kc):
+        f = self.fix
+        if f is None:
+            return
+        name = self.kc_name.get(kc, "")
+        if name in SHIFT_NAMES:
+            f["inj_shift"] = kind == "press"
+            return
+        if kind != "press":
+            return
+        if name == "BackSpace":
+            if f["model"]:
+                f["model"].pop()
+        else:
+            f["typed"] = True
+            f["model"].append((kc, f["inj_shift"], f["group"]))
+
+    def _model_intruder(self, kind, kc):
+        """Физическое нажатие посреди нашего исправления."""
+        f = self.fix
+        name = self.kc_name.get(kc, "")
+        if name in SHIFT_NAMES:
+            (self.shift.add if kind == "press" else self.shift.discard)(kc)
+            return
+        if kind != "press":
+            if name in MODIFIER_NAMES:
+                self.mods.discard(kc)
+            return
+        if name == "space" or (self.km.is_text_key(kc) and not self.mods):
+            g = f["group"] if f["typed"] else f["old_group"]
+            sh = bool(self.shift)
+            f["model"].append((kc, sh, g))
+            f["intruders"].append((kc, sh))
+        else:
+            if name in MODIFIER_NAMES:
+                self.mods.add(kc)
+            f["broken"] = True  # Backspace, Enter, стрелки посреди исправления — не угадать
+
+    def _finish_fix(self):
+        f, self.fix = self.fix, None
+        if f["broken"]:
+            self.log("исправление прервано другими клавишами")
+            self.reset()
+            return
+        if not f["intruders"]:
+            return
+        g = f["group"]
+        have = [self.km.char(kc, grp, sh) for kc, sh, grp in f["model"]]
+        want_keys = f["desired"] + f["intruders"]
+        want = [self.km.char(kc, g, sh) for kc, sh in want_keys]
+        p = 0
+        while p < min(len(have), len(want)) and have[p] == want[p]:
+            p += 1
+        self.log(f"дописываю {len(f['intruders'])} нажатий, набранных во время исправления")
+        for _ in range(len(have) - p):
+            self._tap(self._kc["BackSpace"])
+        self._type(want_keys[p:])
+        # теперь эти нажатия стоят в конце строки — учитываем их как обычный набор
+        for kc, sh in f["intruders"]:
+            self._text_key(kc, sh, g)
+
+    def _ours(self, kind, kc):
+        """True, если это событие мы сами и сгенерировали."""
+        if not self.expected:
+            return False
+        if time.monotonic() - self.expected_at > 2.0:   # что-то потерялось — не зависаем
+            self.expected.clear()
+            self.fix = None
+            return False
+        if self.expected[0] != (kind, kc):
+            return False
+        self.expected.popleft()
+        self._model_ours(kind, kc)
+        if not self.expected and self.fix is not None:
+            self._finish_fix()
+        return True
+
+    # --- события -----------------------------------------------------------
+    def on_event(self, kind, kc):
+        try:
+            self._on_event(kind, kc)
+        except Exception as e:  # демон не должен падать из-за одного слова
+            print("perekluk: ошибка:", repr(e), flush=True)
+            self.reset()
+
+    def _on_event(self, kind, kc):
+        if kind in ("press", "release"):
+            if self._ours(kind, kc):
+                return
+            if self.expected and self.fix is not None:
+                self._model_intruder(kind, kc)
+                return
+        if kind == "button":
+            self.reset()
+            return
+        name = self.kc_name.get(kc, "")
+
+        if name in SHIFT_NAMES:
+            if kind == "press":
+                self.shift.add(kc)
+                self.shift_clean = True
+            else:
+                self.shift.discard(kc)
+                if self.pending_selection and not self.shift:
+                    self.pending_selection = False
+                    self.convert_selection()
+                    return
+                if self.shift_clean and self.cfg.get("double_shift") and not self.shift:
+                    now = time.monotonic()
+                    if now - self.last_shift_tap < DOUBLE_SHIFT_WINDOW:
+                        self.last_shift_tap = 0.0
+                        self.manual()
+                    else:
+                        self.last_shift_tap = now
+            return
+        self.shift_clean = False
+        self.last_shift_tap = 0.0
+
+        if name in MODIFIER_NAMES:
+            (self.mods.add if kind == "press" else self.mods.discard)(kc)
+            if kind == "press":
+                self.reset()
+            return
+        if kind != "press":
+            return
+        if self.mods:          # Ctrl/Alt/Super + клавиша — это команда, не текст
+            self.reset()
+            return
+        if name == self.cfg.get("hotkey"):
+            if self.shift:
+                self.pending_selection = True   # выполним, когда отпустят Shift
+            else:
+                self.manual()
+            return
+        if not self.enabled:
+            return
+
+        st = self.st
+        if name == "BackSpace":
+            if st.buf:
+                st.buf.pop()
+            elif st.words:     # стёрли пробел — продолжаем редактировать прошлое слово
+                w = st.words.pop()
+                st.buf, st.buf_group = list(w.keys), w.group
+            return
+        if name == "space":
+            self.on_space()
+            return
+        if self.km.is_text_key(kc):
+            self._text_key(kc, bool(self.shift), None)
+            return
+        self.reset()           # Enter, Tab, стрелки, Esc... — слово закончилось без исправления
+
+    def _text_key(self, kc, shift, group):
+        """Учёт нажатия, которое уже на экране. group=None — спросить у сервера."""
+        st = self.st
+        if self.kc_name.get(kc) == "space":
+            self.on_space()
+            return
+        if not st.buf:
+            st.buf_group = self.out.get_group() if group is None else group
+            win = self.query.active_window()
+            if win != st.win:      # другое окно — прошлые слова к этому тексту не относятся
+                st.words = []
+                st.win = win
+        st.buf.append((kc, shift))
+
+    def on_space(self):
+        st = self.st
+        if not st.buf:
+            st.words = []
+            return
+        keys, group = st.buf, st.buf_group
+        st.buf = []
+        if self.query.active_window() != st.win:   # слово начато в другом окне
+            st.words = []
+            return
+        dec = self.det.decide(keys, group)
+        if dec and self.excluded():
+            dec = None
+        if not dec:
+            self.det.note_word(self.det.classify(keys, group))
+            st.words.append(Word(keys, group))
+            del st.words[:-5]
+            return
+        untouched = []
+        for w in reversed(st.words):
+            if w.corrected:
+                break
+            untouched.insert(0, w)
+        k = self.det.retro_count([(w.keys, w.group) for w in untouched], dec)
+        prev = untouched[len(untouched) - k:] if k else []
+        sp = (self._kc["space"], False)
+        tail = []
+        for w in prev:
+            tail += [(kc, sh, w.group) for kc, sh in w.keys] + [sp + (w.group,)]
+        tail += [(kc, sh, group) for kc, sh in keys] + [sp + (group,)]
+        self.log(f"{self.km.render(keys, group)!r} -> {dec.word!r} ({dec.reason})"
+                 + (f", и ещё {k} слов(а) до него" if k else ""))
+        for w in prev:
+            w.corrected, w.orig_group, w.group = True, w.group, dec.group
+        st.words.append(Word(keys, dec.group, True, group))
+        del st.words[:-5]
+        self.det.note_word(dec.lang)
+        self._rewrite(tail, dec.group, [(w.keys, True) for w in prev] + [(keys, True)])
+
+    def manual(self):
+        """Pause / двойной Shift: исправить слово или отменить автоисправление."""
+        st = self.st
+        if st.buf:
+            target = self.det.other_lang(self.km.lang(st.buf_group))
+            g = self.km.group_for(target) if target else None
+            if g is None:
+                return
+            self.log("вручную (текущее слово) ->", target)
+            keys, old = list(st.buf), st.buf_group
+            st.buf_group = g
+            self._rewrite([(kc, sh, old) for kc, sh in keys], g, [(keys, False)])
+            return
+        if st.words:
+            w = st.words[-1]
+            if w.corrected:
+                g = w.orig_group
+                self.add_exception(self.km.render(w.keys, g))
+                self.learn(self.km.render(w.keys, g), None)
+                self.log("отмена исправления, слово запомнено как исключение")
+                w.corrected = False
+            else:
+                target = self.det.other_lang(self.km.lang(w.group))
+                g = self.km.group_for(target) if target else None
+                if g is None:
+                    return
+                self.log("вручную (последнее слово) ->", target, "— запомнено")
+                self.learn(self.km.render(w.keys, w.group), target)
+                w.corrected, w.orig_group = True, w.group
+            old, w.group = w.group, g
+            self.det.note_word(self.km.lang(g))
+            tail = [(kc, sh, old) for kc, sh in w.keys] + [(self._kc["space"], False, old)]
+            self._rewrite(tail, g, [(w.keys, True)])
+            return
+        # слова нет — просто переключить раскладку
+        cur = self.km.lang(self.out.get_group())
+        target = self.det.other_lang(cur)
+        g = self.km.group_for(target) if target else None
+        if g is not None:
+            self.out.set_group(g)
+
+    def convert_selection(self):
+        """Shift+Pause: перевести выделенный текст в другую раскладку."""
+        text = self.query.selection_text()
+        if not text or len(text) > 5000:
+            self.log("выделение пустое или слишком длинное")
+            return
+        res = self.det.convert_text(text)
+        if not res:
+            self.log("в выделении есть символы, которых нет на клавиатуре")
+            return
+        keys, group, new = res
+        self.log(f"выделение ({len(text)} симв.) -> {self.km.lang(group)}")
+        keys = [(self._kc["Return"], False) if kc == "Return" else (kc, sh) for kc, sh in keys]
+        self.reset()
+        self.out.set_group(group)
+        self._type(keys)     # набор поверх выделения заменяет его
+
+    # --- запуск ------------------------------------------------------------
+    def start(self):
+        t = threading.Thread(target=self.recorder.run, name="xrecord", daemon=True)
+        t.start()
+        return t
+
+    def stop(self):
+        self.recorder.stop()

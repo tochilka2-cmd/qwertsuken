@@ -1,0 +1,223 @@
+"""X11: чтение нажатий (XRecord), ввод нажатий (XTest), группа раскладки (XKB). Root не нужен."""
+import ctypes
+import ctypes.util
+import os
+import threading
+import time
+
+from Xlib import X, display
+from Xlib.ext import record
+from Xlib.protocol import rq
+
+_x11 = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
+_xtst = ctypes.CDLL(ctypes.util.find_library("Xtst") or "libXtst.so.6")
+
+_x11.XInitThreads()
+_x11.XOpenDisplay.restype = ctypes.c_void_p
+_x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+_x11.XFlush.argtypes = [ctypes.c_void_p]
+_x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+_x11.XkbLockGroup.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint]
+_x11.XkbGetState.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p]
+_xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+
+XKB_USE_CORE_KBD = 0x100
+
+
+class _XkbState(ctypes.Structure):
+    _fields_ = [("group", ctypes.c_ubyte), ("locked_group", ctypes.c_ubyte),
+                ("base_group", ctypes.c_ushort), ("latched_group", ctypes.c_short),
+                ("mods", ctypes.c_ubyte), ("base_mods", ctypes.c_ubyte),
+                ("latched_mods", ctypes.c_ubyte), ("locked_mods", ctypes.c_ubyte),
+                ("compat_state", ctypes.c_ubyte), ("grab_mods", ctypes.c_ubyte),
+                ("compat_grab_mods", ctypes.c_ubyte), ("lookup_mods", ctypes.c_ubyte),
+                ("compat_lookup_mods", ctypes.c_ubyte), ("ptr_buttons", ctypes.c_ushort)]
+
+
+class Output:
+    """Отдельное соединение для ввода: смена группы и фальшивые нажатия идут
+    по одному соединению, поэтому сервер выполняет их строго по порядку."""
+
+    def __init__(self):
+        self.dpy = _x11.XOpenDisplay(None)
+        if not self.dpy:
+            raise RuntimeError("Не удалось открыть X-дисплей (нужен X11, не Wayland)")
+        self.lock = threading.Lock()
+        self.backend = None
+
+    def set_backend(self, backend):
+        """backend(group) -> bool: переключить «по-честному» через окружение рабочего стола."""
+        self.backend = backend
+
+    def get_group(self):
+        st = _XkbState()
+        _x11.XkbGetState(self.dpy, XKB_USE_CORE_KBD, ctypes.byref(st))
+        return st.group
+
+    def request_group(self, group):
+        """Попросить переключить группу (не ждёт применения)."""
+        if self.backend and self.backend(group):
+            return
+        _x11.XkbLockGroup(self.dpy, XKB_USE_CORE_KBD, group)
+        self.sync()
+
+    def wait_group(self, group, wait=0.25):
+        deadline = time.monotonic() + wait
+        while True:
+            if self.get_group() == group:
+                return True
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.003)
+
+    def set_group(self, group, wait=0.25):
+        """Включить группу и дождаться, пока сервер её применит."""
+        if self.get_group() == group:
+            return True
+        self.request_group(group)
+        return self.wait_group(group, wait)
+
+    def key(self, keycode, press):
+        _xtst.XTestFakeKeyEvent(self.dpy, keycode, 1 if press else 0, 0)
+
+    def tap(self, keycode):
+        self.key(keycode, True)
+        self.key(keycode, False)
+
+    def sync(self):
+        _x11.XSync(self.dpy, 0)
+
+
+class Query:
+    """Соединение для чтения свойств окон и раскладки."""
+
+    def __init__(self):
+        self.d = display.Display()
+        self.root = self.d.screen().root
+        self._active = self.d.intern_atom("_NET_ACTIVE_WINDOW")
+        self._rules = self.d.intern_atom("_XKB_RULES_NAMES")
+        self._sel_win = None
+
+    def xkb_names(self):
+        """(rules, model, layout, variant, options) как у X-сервера."""
+        p = self.root.get_full_property(self._rules, X.AnyPropertyType)
+        parts = p.value.split(b"\0") if p else []
+        parts = [x.decode() for x in parts] + [""] * 5
+        return tuple(parts[:5])
+
+    def active_window(self):
+        try:
+            p = self.root.get_full_property(self._active, X.AnyPropertyType)
+            return int(p.value[0]) if p and len(p.value) else 0
+        except Exception:
+            return 0
+
+    def active_wm_class(self):
+        try:
+            wid = self.active_window()
+            if not wid:
+                return ""
+            cls = self.d.create_resource_object("window", wid).get_wm_class()
+            return (cls[1] if cls else "") or ""
+        except Exception:
+            return ""
+
+    def selection_text(self, timeout=0.5):
+        """Текст выделения (PRIMARY) или None."""
+        d = self.d
+        if self._sel_win is None:
+            self._sel_win = self.root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+        prop = d.intern_atom("PERKLUK_SEL")
+        d.flush()
+        self._sel_win.convert_selection(d.intern_atom("PRIMARY"), d.intern_atom("UTF8_STRING"),
+                                        prop, X.CurrentTime)
+        d.flush()
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            while d.pending_events():
+                ev = d.next_event()
+                if ev.type == X.SelectionNotify and ev.requestor.id == self._sel_win.id:
+                    if ev.property == X.NONE:
+                        return None
+                    p = self._sel_win.get_full_property(prop, X.AnyPropertyType)
+                    self._sel_win.delete_property(prop)
+                    if not p:
+                        return None
+                    v = p.value
+                    return v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
+            time.sleep(0.005)
+        return None
+
+
+class Recorder:
+    """Слушает все нажатия клавиш и кнопок мыши через расширение RECORD."""
+
+    def __init__(self, on_event):
+        self.on_event = on_event  # on_event(kind, keycode), kind: 'press'|'release'|'button'
+        self.ctl = display.Display()
+        self.rec = display.Display()
+        self.ctx = None
+
+    def run(self):
+        if not self.rec.has_extension("RECORD"):
+            raise RuntimeError("В X-сервере нет расширения RECORD")
+        self.ctx = self.rec.record_create_context(0, [record.AllClients], [{
+            "core_requests": (0, 0), "core_replies": (0, 0),
+            "ext_requests": (0, 0, 0, 0), "ext_replies": (0, 0, 0, 0),
+            "delivered_events": (0, 0),
+            "device_events": (X.KeyPress, X.ButtonPress),
+            "errors": (0, 0), "client_started": False, "client_died": False}])
+        self.rec.record_enable_context(self.ctx, self._cb)
+        self.rec.record_free_context(self.ctx)
+
+    def stop(self):
+        if self.ctx is not None:
+            self.ctl.record_disable_context(self.ctx)
+            self.ctl.flush()
+
+    def _cb(self, reply):
+        if reply.category != record.FromServer or reply.client_swapped or not reply.data:
+            return
+        data = reply.data
+        while data:
+            ev, data = rq.EventField(None).parse_binary_value(data, self.rec.display, None, None)
+            if ev.type == X.KeyPress:
+                self.on_event("press", ev.detail)
+            elif ev.type == X.KeyRelease:
+                self.on_event("release", ev.detail)
+            elif ev.type == X.ButtonPress:
+                self.on_event("button", ev.detail)
+
+
+class CinnamonLayouts:
+    """Cinnamon (и IBus под ним) возвращает назад группу, включённую мимо него.
+    Поэтому переключаем его собственным методом ActivateInputSourceIndex."""
+
+    def __init__(self, layouts):
+        from gi.repository import Gio, GLib
+        self._GLib = GLib
+        self.proxy = Gio.DBusProxy.new_for_bus_sync(
+            Gio.BusType.SESSION, Gio.DBusProxyFlags.DO_NOT_LOAD_PROPERTIES, None,
+            "org.Cinnamon", "/org/Cinnamon", "org.Cinnamon", None)
+        sources = self.proxy.call_sync("GetInputSources", None, 0, 500, None).unpack()[0]
+        by_layout = {}
+        for src in sources:
+            # (type, id, index, name, ..., layout, ...)
+            if src[0] == "xkb":
+                by_layout.setdefault(src[1].split("+")[0], src[2])
+        self.index = {g: by_layout[lay] for g, lay in enumerate(layouts) if lay in by_layout}
+
+    def __call__(self, group):
+        i = self.index.get(group)
+        if i is None:
+            return False
+        try:
+            self.proxy.call_sync("ActivateInputSourceIndex", self._GLib.Variant("(i)", (i,)),
+                                 0, 500, None)
+            return True
+        except Exception:
+            return False
+
+    @staticmethod
+    def available():
+        return "cinnamon" in os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
