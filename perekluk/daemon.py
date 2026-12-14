@@ -1,6 +1,6 @@
 """Логика переключателя: копит нажатия текущего слова, на пробеле решает и исправляет."""
-import json
 import os
+import subprocess
 import threading
 import time
 from collections import deque
@@ -9,20 +9,10 @@ from dataclasses import dataclass, field
 from .detector import Detector
 from .dicts import load_dictionaries
 from .keymap import Keymap
+from . import store
 from .x11 import CinnamonLayouts, Output, Query, Recorder
 
-CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "perekluk")
-CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
-EXCEPTIONS_FILE = os.path.join(CONFIG_DIR, "exceptions.txt")
-LEARNED_FILE = os.path.join(CONFIG_DIR, "learned.tsv")
-
-DEFAULT_CONFIG = {
-    "enabled": True,
-    "hotkey": "Pause",            # исправить/отменить последнее слово
-    "double_shift": True,         # то же по двойному нажатию Shift
-    "excluded_apps": [],          # WM_CLASS окон, где ничего не трогаем, напр. "KeePassXC"
-    "key_delay_ms": 1,            # пауза между вводимыми нажатиями (IBus теряет слишком быстрые)
-}
+SOUND_FILE = "/usr/share/sounds/freedesktop/stereo/audio-volume-change.oga"
 
 MODIFIER_NAMES = {"Control_L", "Control_R", "Alt_L", "Alt_R", "Super_L", "Super_R", "Meta_L",
                   "Meta_R", "ISO_Level3_Shift", "Hyper_L", "Hyper_R"}
@@ -46,58 +36,25 @@ class State:
     win: int = 0                               # окно, где набирались эти слова
 
 
-def load_config():
-    cfg = dict(DEFAULT_CONFIG)
-    try:
-        with open(CONFIG_FILE, encoding="utf-8") as f:
-            cfg.update(json.load(f))
-    except FileNotFoundError:
-        os.makedirs(CONFIG_DIR, exist_ok=True)
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=2)
-    except (OSError, ValueError) as e:
-        print("perekluk: config.json не прочитан, беру настройки по умолчанию:", e)
-    return cfg
-
-
-def load_exceptions():
-    try:
-        with open(EXCEPTIONS_FILE, encoding="utf-8") as f:
-            return {l.strip().lower() for l in f if l.strip()}
-    except FileNotFoundError:
-        return set()
-
-
-def load_learned():
-    out = {}
-    try:
-        with open(LEARNED_FILE, encoding="utf-8") as f:
-            for line in f:
-                parts = line.rstrip("\n").split("\t")
-                if len(parts) == 2 and parts[0]:
-                    out[parts[0]] = parts[1] or None
-    except FileNotFoundError:
-        pass
-    return {k: v for k, v in out.items() if v}   # пустой язык = слово «разучено»
-
-
 class Switcher:
     def __init__(self, debug=False):
         self.debug = debug
-        self.cfg = load_config()
+        self.cfg = store.load_config()
         self.enabled = bool(self.cfg["enabled"])
+        self.suspended = False     # окно настроек ловит клавишу — ничего не делаем
         self.query = Query()
         rules, model, layout, variant, options = self.query.xkb_names()
         self.km = Keymap(layout or "us,ru", variant, model or "pc105", rules or "evdev", options)
         langs = {self.km.lang(g) for g in range(len(self.km.layouts))} - {None}
-        self.dicts = load_dictionaries(sorted(langs))
-        missing = langs - set(self.dicts)
+        self.all_dicts = load_dictionaries(sorted(langs))
+        self.dicts = self._enabled_dicts()
+        missing = langs - set(self.all_dicts)
         if missing:
             print("perekluk: нет словарей hunspell для", ", ".join(sorted(missing)),
                   "— поставь: sudo apt install", " ".join(
                       {"uk": "hunspell-uk", "ru": "hunspell-ru", "en": "hunspell-en-us"}[l]
                       for l in sorted(missing)))
-        self.det = Detector(self.km, self.dicts, load_exceptions(), load_learned())
+        self.det = Detector(self.km, self.dicts, store.load_exceptions(), store.load_learned())
         self.out = Output()
         if CinnamonLayouts.available():
             try:
@@ -114,7 +71,7 @@ class Switcher:
         self.shift_clean = False   # между нажатием и отпусканием Shift не было других клавиш
         self.pending_selection = False  # Shift+Pause: ждём отпускания Shift
         self.listeners = []        # колбэки для иконки
-        self._delay = max(0, float(self.cfg.get("key_delay_ms", 4))) / 1000
+        self._delay = max(0, float(self.cfg.get("key_delay_ms", 1))) / 1000
         self._kc = self._find_keycodes()
         self.recorder = Recorder(self.on_event)
 
@@ -132,29 +89,49 @@ class Switcher:
         if self.debug:
             print("perekluk:", *a, flush=True)
 
-    def set_enabled(self, value):
-        self.enabled = value
-        self.cfg["enabled"] = value
-        try:
-            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump(self.cfg, f, ensure_ascii=False, indent=2)
-        except OSError:
-            pass
-        self.reset()
+    def _enabled_dicts(self):
+        langs = self.cfg.get("languages") or list(self.all_dicts)
+        return {l: d for l, d in self.all_dicts.items() if l in langs}
+
+    def _notify(self):
         for cb in self.listeners:
             cb()
+
+    def set_option(self, key, value):
+        """Изменить настройку на лету (из окна настроек или трея) и сохранить."""
+        self.cfg[key] = value
+        store.save_config(self.cfg)
+        if key == "enabled":
+            self.enabled = bool(value)
+            self.reset()
+        elif key == "languages":
+            self.dicts = self._enabled_dicts()
+            self.det.dicts = self.dicts
+            cyr = [l for l in ("ru", "uk") if l in self.dicts]
+            if self.det.last_cyr not in cyr:
+                self.det.last_cyr = cyr[0] if cyr else None
+            self.reset()
+        elif key == "key_delay_ms":
+            self._delay = max(0, float(value)) / 1000
+        self._notify()
+
+    def set_enabled(self, value):
+        self.set_option("enabled", bool(value))
 
     def reset(self):
         self.st.buf = []
         self.st.words = []
 
+    # исключения: «никогда не исправлять»
     def add_exception(self, text):
-        text = text.lower()
-        self.det.exceptions.add(text)
-        os.makedirs(CONFIG_DIR, exist_ok=True)
-        with open(EXCEPTIONS_FILE, "a", encoding="utf-8") as f:
-            f.write(text + "\n")
+        self.det.exceptions.add(text.lower())
+        store.save_exceptions(self.det.exceptions)
 
+    def remove_exception(self, text):
+        self.det.exceptions.discard(text.lower())
+        store.save_exceptions(self.det.exceptions)
+
+    # выученное: «всегда исправлять»
     def learn(self, text, lang):
         """Запомнить: набранное text всегда переводить в lang (lang=None — забыть)."""
         text = text.lower()
@@ -162,9 +139,29 @@ class Switcher:
             self.det.learned[text] = lang
         elif self.det.learned.pop(text, None) is None:
             return
-        os.makedirs(CONFIG_DIR, exist_ok=True)
-        with open(LEARNED_FILE, "a", encoding="utf-8") as f:
-            f.write(f"{text}\t{lang or ''}\n")
+        store.save_learned(self.det.learned)
+
+    def typed_form(self, word, lang):
+        """Как выглядит слово word (на языке lang), набранное не в той раскладке.
+        Возвращает (набранное, lang) — пару для learn(), или None."""
+        src = self.km.group_for(lang)
+        if src is None:
+            return None
+        try:
+            keys = self.km.keys_for(word, src)
+        except KeyError:
+            return None
+        wrong = "en" if lang != "en" else (self.det.last_cyr or "ru")
+        g = self.km.group_for(wrong)
+        return (self.km.render(keys, g), lang) if g is not None else None
+
+    def play_sound(self):
+        if self.cfg.get("sound") and os.path.exists(SOUND_FILE):
+            try:
+                subprocess.Popen(["paplay", SOUND_FILE], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+            except OSError:
+                pass
 
     def excluded(self):
         ex = self.cfg.get("excluded_apps") or []
@@ -306,6 +303,9 @@ class Switcher:
             self.reset()
 
     def _on_event(self, kind, kc):
+        if self.suspended:
+            self.reset()
+            return
         if kind in ("press", "release"):
             if self._ours(kind, kc):
                 return
@@ -349,7 +349,7 @@ class Switcher:
             self.reset()
             return
         if name == self.cfg.get("hotkey"):
-            if self.shift:
+            if self.shift and self.cfg.get("selection_hotkey", True):
                 self.pending_selection = True   # выполним, когда отпустят Shift
             else:
                 self.manual()
@@ -424,6 +424,7 @@ class Switcher:
         st.words.append(Word(keys, dec.group, True, group))
         del st.words[:-5]
         self.det.note_word(dec.lang)
+        self.play_sound()
         self._rewrite(tail, dec.group, [(w.keys, True) for w in prev] + [(keys, True)])
 
     def manual(self):

@@ -221,3 +221,85 @@ class CinnamonLayouts:
     @staticmethod
     def available():
         return "cinnamon" in os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
+
+
+class WindowTools:
+    """Работа с окнами для окна настроек (своё соединение — вызывать из одного потока)."""
+
+    def __init__(self):
+        self.d = display.Display()
+        self.root = self.d.screen().root
+
+    def _wm_class(self, win):
+        try:
+            cls = win.get_wm_class()
+            return cls[1] if cls else None
+        except Exception:
+            return None
+
+    def _client_class(self, win, depth=0):
+        """WM_CLASS окна или его потомков (оконный менеджер оборачивает окна в рамки)."""
+        c = self._wm_class(win)
+        if c or depth > 3:
+            return c
+        try:
+            children = win.query_tree().children
+        except Exception:
+            return None
+        for ch in children:
+            c = self._client_class(ch, depth + 1)
+            if c:
+                return c
+        return None
+
+    def open_windows(self):
+        """[(wm_class, заголовок)] открытых окон."""
+        out, seen = [], set()
+        try:
+            p = self.root.get_full_property(self.d.intern_atom("_NET_CLIENT_LIST"), X.AnyPropertyType)
+            ids = list(p.value) if p else []
+        except Exception:
+            ids = []
+        name_atom = self.d.intern_atom("_NET_WM_NAME")
+        for wid in ids:
+            w = self.d.create_resource_object("window", wid)
+            c = self._wm_class(w)
+            if not c or c in seen:
+                continue
+            seen.add(c)
+            try:
+                t = w.get_full_property(name_atom, X.AnyPropertyType)
+                title = t.value.decode("utf-8", "replace") if t and isinstance(t.value, bytes) else ""
+            except Exception:
+                title = ""
+            out.append((c, title))
+        return sorted(out, key=lambda x: x[0].lower())
+
+    def pick_window(self, timeout=20):
+        """Ждёт клика по окну (Esc или правая кнопка — отмена). Возвращает WM_CLASS или None."""
+        font = self.d.open_font("cursor")
+        cursor = font.create_glyph_cursor(font, 34, 35, (0, 0, 0), (65535, 65535, 65535))
+        r = self.root.grab_pointer(False, X.ButtonPressMask, X.GrabModeAsync, X.GrabModeAsync,
+                                   X.NONE, cursor, X.CurrentTime)
+        if r != X.GrabSuccess:
+            return None
+        self.root.grab_keyboard(False, X.GrabModeAsync, X.GrabModeAsync, X.CurrentTime)
+        result = None
+        deadline = time.monotonic() + timeout
+        try:
+            while time.monotonic() < deadline:
+                if not self.d.pending_events():
+                    time.sleep(0.02)
+                    continue
+                ev = self.d.next_event()
+                if ev.type == X.KeyPress:
+                    break                      # любая клавиша — отмена
+                if ev.type == X.ButtonPress:
+                    if ev.detail == 1 and ev.child:
+                        result = self._client_class(ev.child)
+                    break
+        finally:
+            self.d.ungrab_pointer(X.CurrentTime)
+            self.d.ungrab_keyboard(X.CurrentTime)
+            self.d.flush()
+        return result
