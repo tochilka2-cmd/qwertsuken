@@ -11,6 +11,9 @@ AUTOSTART_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expandus
                               "autostart", "qwertsuken.desktop")
 LOG_FILE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "qwertsuken.log")
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+INSTALLED = PROJECT_DIR == "/usr/lib/qwertsuken"   # установлен из .deb
+SOCKET_FILE = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.dirname(LOG_FILE),
+                           "qwertsuken.sock")
 ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", "qwertsuken.svg")
 ICON_OFF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", "qwertsuken-off.svg")
 
@@ -88,12 +91,16 @@ def set_autostart(on):
         if os.path.exists(AUTOSTART_FILE):
             os.remove(AUTOSTART_FILE)
         return
+    if INSTALLED:
+        exec_line, icon = "qwertsuken", "qwertsuken"
+    else:   # запуск из папки проекта
+        exec_line, icon = f"sh -c 'cd \"{PROJECT_DIR}\" && exec {sys.executable} -m qwertsuken'", ICON
     _atomic_write(AUTOSTART_FILE, f"""[Desktop Entry]
 Type=Application
 Name=Qwertsuken
 Comment=Автопереключатель раскладки
-Exec=sh -c 'cd "{PROJECT_DIR}" && exec {sys.executable} -m qwertsuken'
-Icon={ICON}
+Exec={exec_line}
+Icon={icon}
 X-GNOME-Autostart-enabled=true
 """)
 

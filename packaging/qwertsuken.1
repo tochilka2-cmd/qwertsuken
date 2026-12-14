@@ -1,0 +1,22 @@
+.TH QWERTSUKEN 1 "2026-12-14" "qwertsuken" "User Commands"
+.SH NAME
+qwertsuken \- automatic keyboard layout switcher for X11
+.SH SYNOPSIS
+.B qwertsuken
+[\fB\-\-settings\fR] [\fB\-\-no\-tray\fR] [\fB\-\-debug\fR] [\fB\-\-version\fR]
+.SH DESCRIPTION
+Fixes words typed in the wrong keyboard layout (EN/RU/UA) and switches the layout.
+Pause or double Shift fixes or undoes the last word; Shift+Pause converts the selected text.
+Running it again while it is already running opens the settings window.
+.SH OPTIONS
+.TP
+.B \-\-settings
+open the settings window
+.TP
+.B \-\-no\-tray
+run without the tray icon
+.TP
+.B \-\-debug
+print decisions to the terminal (nothing typed is written to disk)
+.SH FILES
+~/.config/qwertsuken/, ~/.cache/qwertsuken.log

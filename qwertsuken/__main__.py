@@ -8,14 +8,55 @@ import argparse
 import fcntl
 import os
 import signal
+import socket
 import sys
 import threading
 
-from . import store
+from . import __version__, store
 from .daemon import Switcher
 
 
-def run_tray(sw):
+def ask_running_instance():
+    """Уже запущенный экземпляр: попросить его открыть настройки. True — получилось.
+    Он может ещё загружать словари (пара секунд) — поэтому несколько попыток."""
+    import time
+    for _ in range(12):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(2)
+                s.connect(store.SOCKET_FILE)
+                s.sendall(b"settings\n")
+            return True
+        except OSError:
+            time.sleep(0.5)
+    return False
+
+
+def listen_commands(on_settings):
+    """Сокет для команд от повторного запуска (пункт меню приложений)."""
+    try:
+        os.unlink(store.SOCKET_FILE)
+    except OSError:
+        pass
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(store.SOCKET_FILE)
+    os.chmod(store.SOCKET_FILE, 0o600)
+    srv.listen(2)
+
+    def loop():
+        while True:
+            conn, _ = srv.accept()
+            with conn:
+                conn.settimeout(2)
+                try:
+                    if conn.recv(64).strip() == b"settings":
+                        on_settings()
+                except OSError:
+                    pass
+    threading.Thread(target=loop, name="commands", daemon=True).start()
+
+
+def run_tray(sw, show_settings_now=False):
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("XApp", "1.0")
@@ -56,6 +97,12 @@ def run_tray(sw):
 
     sw.listeners.append(lambda: GLib.idle_add(refresh))
     refresh()
+    try:
+        listen_commands(lambda: GLib.idle_add(lambda: (open_settings(), False)[1]))
+    except OSError as e:
+        print("qwertsuken: сокет команд недоступен:", e)
+    if show_settings_now:
+        GLib.idle_add(lambda: (open_settings(), False)[1])
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, Gtk.main_quit)
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, Gtk.main_quit)
     Gtk.main()
@@ -86,6 +133,8 @@ def main():
     ap = argparse.ArgumentParser(prog="qwertsuken")
     ap.add_argument("--no-tray", action="store_true", help="без иконки в трее")
     ap.add_argument("--debug", action="store_true", help="печатать решения в терминал")
+    ap.add_argument("--settings", action="store_true", help="открыть окно настроек")
+    ap.add_argument("--version", action="version", version=f"qwertsuken {__version__}")
     ap.add_argument("--settings-shot", metavar="DIR", help=argparse.SUPPRESS)
     args = ap.parse_args()
 
@@ -98,8 +147,15 @@ def main():
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
+        # уже запущен: повторный запуск (например из меню) открывает настройки
+        if ask_running_instance():
+            return
         print("qwertsuken уже запущен", file=sys.stderr)
         sys.exit(1)
+
+    first_run = not os.path.exists(store.CONFIG_FILE)
+    if first_run or store.autostart_enabled():
+        store.set_autostart(True)   # первый запуск — включить; иначе обновить путь к программе
 
     if not sys.stdout.isatty() and not args.debug:  # из автозапуска — журнал в файл
         # (с --debug слова печатаются только в терминал/канал вызвавшего, не в журнал)
@@ -114,7 +170,7 @@ def main():
 
     if not args.no_tray:
         try:
-            run_tray(sw)
+            run_tray(sw, show_settings_now=args.settings or first_run)
             sw.stop()
             return
         except (ImportError, ValueError) as e:

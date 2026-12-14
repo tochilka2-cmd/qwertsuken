@@ -438,7 +438,8 @@ class SettingsPanel(Gtk.Box):
             GdkPixbuf.Pixbuf.new_from_file_at_size(store.ICON, 48, 48)), False, False, 0)
         names = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
         names.pack_start(_label("Qwertsuken", "pk-title"), False, False, 0)
-        names.pack_start(_label("QWERTY + ЙЦУКЕН", "pk-hint"), False, False, 0)
+        from . import __version__
+        names.pack_start(_label(f"QWERTY + ЙЦУКЕН · версия {__version__}", "pk-hint"), False, False, 0)
         head.pack_start(names, False, False, 0)
         p.pack_start(head, False, False, 0)
         p.pack_start(_label("Автопереключатель раскладки для Linux (X11).", "pk-hint"), False, False, 0)
