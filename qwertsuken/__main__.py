@@ -1,8 +1,8 @@
-"""perekluk — автоматический переключатель раскладки для Linux (X11).
+"""qwertsuken — автоматический переключатель раскладки для Linux (X11).
 
-    python3 -m perekluk            # с иконкой в трее
-    python3 -m perekluk --no-tray  # без иконки
-    python3 -m perekluk --debug    # печатать решения в терминал (без записи на диск)
+    python3 -m qwertsuken            # с иконкой в трее
+    python3 -m qwertsuken --no-tray  # без иконки
+    python3 -m qwertsuken --debug    # печатать решения в терминал (без записи на диск)
 """
 import argparse
 import fcntl
@@ -22,11 +22,11 @@ def run_tray(sw):
     from gi.repository import GLib, Gtk, XApp
 
     icon = XApp.StatusIcon()
-    icon.set_name("perekluk")
+    icon.set_name("qwertsuken")
 
     def refresh():
-        icon.set_icon_name("input-keyboard" if sw.enabled else "input-keyboard-symbolic")
-        icon.set_tooltip_text("Perekluk: " + ("включён" if sw.enabled else "выключен")
+        icon.set_icon_name(store.ICON if sw.enabled else store.ICON_OFF)
+        icon.set_tooltip_text("Qwertsuken: " + ("включён" if sw.enabled else "выключен")
                               + "\nPause или двойной Shift — исправить/отменить слово")
         icon.set_label("" if sw.enabled else "выкл")
         item_toggle.handler_block(h)
@@ -83,7 +83,7 @@ def settings_shot(out_dir):
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="perekluk")
+    ap = argparse.ArgumentParser(prog="qwertsuken")
     ap.add_argument("--no-tray", action="store_true", help="без иконки в трее")
     ap.add_argument("--debug", action="store_true", help="печатать решения в терминал")
     ap.add_argument("--settings-shot", metavar="DIR", help=argparse.SUPPRESS)
@@ -93,11 +93,12 @@ def main():
         settings_shot(args.settings_shot)
         return
 
-    lock = open(os.path.join(os.path.dirname(store.LOG_FILE), "perekluk.lock"), "w")
+    store.migrate_from_perekluk()
+    lock = open(os.path.join(os.path.dirname(store.LOG_FILE), "qwertsuken.lock"), "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        print("perekluk уже запущен", file=sys.stderr)
+        print("qwertsuken уже запущен", file=sys.stderr)
         sys.exit(1)
 
     if not sys.stdout.isatty() and not args.debug:  # из автозапуска — журнал в файл
@@ -107,7 +108,7 @@ def main():
         sys.stdout = sys.stderr = log
 
     sw = Switcher(debug=args.debug)
-    print(f"perekluk: раскладки {','.join(sw.km.layouts)}, словари {', '.join(sorted(sw.dicts))}; "
+    print(f"qwertsuken: раскладки {','.join(sw.km.layouts)}, словари {', '.join(sorted(sw.dicts))}; "
           f"{'включён' if sw.enabled else 'выключен'}", flush=True)
     worker = sw.start()
 
@@ -117,7 +118,7 @@ def main():
             sw.stop()
             return
         except (ImportError, ValueError) as e:
-            print("perekluk: трей недоступен, работаю без иконки:", e, file=sys.stderr)
+            print("qwertsuken: трей недоступен, работаю без иконки:", e, file=sys.stderr)
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())

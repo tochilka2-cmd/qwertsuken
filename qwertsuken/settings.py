@@ -1,4 +1,4 @@
-"""Окно настроек perekluk (GTK 3). Открывается из меню иконки в трее."""
+"""Окно настроек qwertsuken (GTK 3). Открывается из меню иконки в трее."""
 import os
 import subprocess
 import threading
@@ -6,7 +6,8 @@ import threading
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango  # noqa: E402
 
 from . import store  # noqa: E402
 
@@ -432,7 +433,14 @@ class SettingsPanel(Gtk.Box):
     # --- Журнал ------------------------------------------------------------
     def _about(self):
         p = _page()
-        p.pack_start(_label("Perekluk", "pk-title"), False, False, 0)
+        head = Gtk.Box(spacing=12)
+        head.pack_start(Gtk.Image.new_from_pixbuf(
+            GdkPixbuf.Pixbuf.new_from_file_at_size(store.ICON, 48, 48)), False, False, 0)
+        names = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
+        names.pack_start(_label("Qwertsuken", "pk-title"), False, False, 0)
+        names.pack_start(_label("QWERTY + ЙЦУКЕН", "pk-hint"), False, False, 0)
+        head.pack_start(names, False, False, 0)
+        p.pack_start(head, False, False, 0)
         p.pack_start(_label("Автопереключатель раскладки для Linux (X11).", "pk-hint"), False, False, 0)
         layouts = ", ".join(self.sw.km.layouts)
         dicts = ", ".join(LANG_NAMES.get(l, l) for l in sorted(self.sw.all_dicts))
@@ -468,9 +476,9 @@ def show_settings(sw):
     if _window is not None:
         _window.present()
         return _window
-    win = Gtk.Window(title="Perekluk — настройки")
+    win = Gtk.Window(title="Qwertsuken — настройки")
     win.set_default_size(620, 480)
-    win.set_icon_name("input-keyboard")
+    win.set_icon_from_file(store.ICON)
     win.add(SettingsPanel(sw))
 
     def closed(*_):

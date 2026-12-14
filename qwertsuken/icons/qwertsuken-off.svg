@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs><clipPath id="r"><rect x="2" y="2" width="60" height="60" rx="13"/></clipPath></defs>
+  <g clip-path="url(#r)">
+    <rect x="0" y="0" width="64" height="64" fill="#c9ccd1"/>
+    <polygon points="0,0 64,0 0,64" fill="#6b6f76"/>
+  </g>
+  <text x="19" y="31" font-family="DejaVu Sans, sans-serif" font-weight="bold" font-size="26" fill="#ffffff" text-anchor="middle">Q</text>
+  <text x="45" y="56" font-family="DejaVu Sans, sans-serif" font-weight="bold" font-size="26" fill="#3a3d42" text-anchor="middle">Й</text>
+</svg>

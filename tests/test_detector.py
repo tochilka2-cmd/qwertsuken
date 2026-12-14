@@ -7,9 +7,9 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from perekluk.dicts import load_dictionaries
-from perekluk.detector import Detector
-from perekluk.keymap import Keymap
+from qwertsuken.dicts import load_dictionaries
+from qwertsuken.detector import Detector
+from qwertsuken.keymap import Keymap
 
 KM = Keymap("us,ru,ua,us")
 DICTS = load_dictionaries(["en", "ru", "uk"])

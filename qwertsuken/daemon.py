@@ -50,7 +50,7 @@ class Switcher:
         self.dicts = self._enabled_dicts()
         missing = langs - set(self.all_dicts)
         if missing:
-            print("perekluk: нет словарей hunspell для", ", ".join(sorted(missing)),
+            print("qwertsuken: нет словарей hunspell для", ", ".join(sorted(missing)),
                   "— поставь: sudo apt install", " ".join(
                       {"uk": "hunspell-uk", "ru": "hunspell-ru", "en": "hunspell-en-us"}[l]
                       for l in sorted(missing)))
@@ -60,7 +60,7 @@ class Switcher:
             try:
                 self.out.set_backend(CinnamonLayouts(self.km.layouts))
             except Exception as e:
-                print("perekluk: D-Bus Cinnamon недоступен, переключаю через XKB:", e)
+                print("qwertsuken: D-Bus Cinnamon недоступен, переключаю через XKB:", e)
         self.st = State()
         self.expected = deque()
         self.expected_at = 0.0
@@ -87,7 +87,7 @@ class Switcher:
 
     def log(self, *a):
         if self.debug:
-            print("perekluk:", *a, flush=True)
+            print("qwertsuken:", *a, flush=True)
 
     def _enabled_dicts(self):
         langs = self.cfg.get("languages") or list(self.all_dicts)
@@ -299,7 +299,7 @@ class Switcher:
         try:
             self._on_event(kind, kc)
         except Exception as e:  # демон не должен падать из-за одного слова
-            print("perekluk: ошибка:", repr(e), flush=True)
+            print("qwertsuken: ошибка:", repr(e), flush=True)
             self.reset()
 
     def _on_event(self, kind, kc):

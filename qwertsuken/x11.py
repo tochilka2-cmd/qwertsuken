@@ -127,7 +127,7 @@ class Query:
         d = self.d
         if self._sel_win is None:
             self._sel_win = self.root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
-        prop = d.intern_atom("PERKLUK_SEL")
+        prop = d.intern_atom("QWERTSUKEN_SEL")
         d.flush()
         self._sel_win.convert_selection(d.intern_atom("PRIMARY"), d.intern_atom("UTF8_STRING"),
                                         prop, X.CurrentTime)

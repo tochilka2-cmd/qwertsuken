@@ -3,14 +3,16 @@ import json
 import os
 import sys
 
-CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "perekluk")
+CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "qwertsuken")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 EXCEPTIONS_FILE = os.path.join(CONFIG_DIR, "exceptions.txt")
 LEARNED_FILE = os.path.join(CONFIG_DIR, "learned.tsv")
 AUTOSTART_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
-                              "autostart", "perekluk.desktop")
-LOG_FILE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "perekluk.log")
+                              "autostart", "qwertsuken.desktop")
+LOG_FILE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "qwertsuken.log")
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", "qwertsuken.svg")
+ICON_OFF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", "qwertsuken-off.svg")
 
 DEFAULT_CONFIG = {
     "enabled": True,
@@ -40,7 +42,7 @@ def load_config():
     except FileNotFoundError:
         save_config(cfg)
     except (OSError, ValueError) as e:
-        print("perekluk: config.json не прочитан, беру настройки по умолчанию:", e)
+        print("qwertsuken: config.json не прочитан, беру настройки по умолчанию:", e)
     return cfg
 
 
@@ -88,9 +90,27 @@ def set_autostart(on):
         return
     _atomic_write(AUTOSTART_FILE, f"""[Desktop Entry]
 Type=Application
-Name=Perekluk
+Name=Qwertsuken
 Comment=Автопереключатель раскладки
-Exec=sh -c 'cd "{PROJECT_DIR}" && exec {sys.executable} -m perekluk'
-Icon=input-keyboard
+Exec=sh -c 'cd "{PROJECT_DIR}" && exec {sys.executable} -m qwertsuken'
+Icon={ICON}
 X-GNOME-Autostart-enabled=true
 """)
+
+
+def migrate_from_perekluk():
+    """Программа раньше называлась perekluk: переносим настройки и автозапуск."""
+    base = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
+    old_dir = os.path.join(base, "perekluk")
+    if os.path.isdir(old_dir) and not os.path.exists(CONFIG_DIR):
+        os.rename(old_dir, CONFIG_DIR)
+    old_auto = os.path.join(base, "autostart", "perekluk.desktop")
+    if os.path.exists(old_auto):
+        os.remove(old_auto)
+        set_autostart(True)
+    cache = os.path.dirname(LOG_FILE)
+    for name in ("perekluk.log", "perekluk.lock"):
+        try:
+            os.remove(os.path.join(cache, name))
+        except OSError:
+            pass
