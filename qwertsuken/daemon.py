@@ -18,6 +18,8 @@ MODIFIER_NAMES = {"Control_L", "Control_R", "Alt_L", "Alt_R", "Super_L", "Super_
                   "Meta_R", "ISO_Level3_Shift", "Hyper_L", "Hyper_R"}
 SHIFT_NAMES = {"Shift_L", "Shift_R"}
 DOUBLE_SHIFT_WINDOW = 0.4
+TRACE = bool(os.environ.get('QWERTSUKEN_TRACE'))
+LAYOUT_SETTLE = 0.06          # с: пауза после переключения раскладки перед вводом
 
 
 @dataclass
@@ -73,6 +75,7 @@ class Switcher:
         self.listeners = []        # колбэки для иконки
         self.option_listeners = []  # колбэки (ключ, значение) при смене настройки
         self.clip = None            # история буфера (создаётся вместе с треем)
+        self._ev_group = None       # раскладка, в которой нажата текущая клавиша
         self._delay = max(0, float(self.cfg.get("key_delay_ms", 1))) / 1000
         self._kc = self._find_keycodes()
         self.recorder = Recorder(self.on_event)
@@ -194,6 +197,12 @@ class Switcher:
     # исправления мы переносим её в конец (и уже в нужной раскладке).
 
     def _press(self, kc, press):
+        if press and self.out.is_down(kc):
+            # Клавиша ещё зажата пальцем (быстрый набор: следующее слово уже начато).
+            # Нажатие поверх зажатой сервер отбрасывает — буква пропала бы, а мы
+            # ждали бы своё событие, которого не будет. Ждём, пока её отпустят.
+            if not self.out.wait_up([kc]):
+                self.log("клавиша долго зажата, ввод может сбиться")
         self.out.key(kc, press)
         self.expected.append(("press" if press else "release", kc))
         self.expected_at = time.monotonic()
@@ -206,7 +215,11 @@ class Switcher:
         self._press(kc, False)
 
     def _type(self, keys):
-        shift_kc = self._kc["Shift_L"]
+        # Свои заглавные — правым Shift: левым пользователь сам набирает заглавные, и
+        # одинаковые нажатия (наше и его) было бы не различить.
+        shift_kc = self._kc.get("Shift_R") or self._kc["Shift_L"]
+        # зажатый пальцем Shift сделал бы наши строчные буквы заглавными
+        self.out.wait_up([self._kc[n] for n in ("Shift_L", "Shift_R") if n in self._kc])
         for kc, sh in keys:
             if sh:
                 self._press(shift_kc, True)
@@ -223,18 +236,36 @@ class Switcher:
             desired += list(keys)
             if with_space:
                 desired.append((space, False))
-        self.fix = {"model": list(tail), "group": group, "old_group": self.out.get_group(),
-                    "desired": desired, "typed": False, "inj_shift": False,
-                    "intruders": [], "broken": False}
+        self._begin_fix(list(tail), group, desired, desired, len(tail), switch=True, carry=[])
+
+    def _begin_fix(self, model, group, target, typed, erase, switch, carry):
+        """Стереть erase знаков и напечатать typed, следя за экраном (self.fix).
+        model — хвост строки на экране сейчас; target — каким он должен стать
+        (если пальцы не вмешаются); carry — нажатия, набранные во время прошлых
+        исправлений (попадут в текущее слово, когда всё закончится)."""
+        self.fix = {"model": list(model), "group": group, "target": list(target),
+                    "inj_shift": False, "intruders": [], "broken": False, "carry": carry}
+        if not switch:
+            for _ in range(erase):
+                self._tap(self._kc["BackSpace"])
+            self._type(typed)
+            if not self.expected:      # исправлять нечего — экран уже такой, как нужно
+                self._finish_fix()
+            return
+        need_switch = self.out.get_group() != group
         # Cinnamon переключает раскладку ~40 мс — делаем это параллельно со стиранием
         switcher = threading.Thread(target=self.out.request_group, args=(group,), daemon=True)
         switcher.start()
-        for _ in range(len(tail)):
+        for _ in range(erase):
             self._tap(self._kc["BackSpace"])
         switcher.join(1.0)
         if not self.out.wait_group(group):
             self.log("раскладка не переключилась вовремя")
-        self._type(desired)
+        elif need_switch:
+            # Сервер уже в новой раскладке, но программы узнают об этом чуть позже:
+            # без паузы первая буква иногда печаталась ещё в старой («gривет»).
+            time.sleep(LAYOUT_SETTLE)
+        self._type(typed)
 
     def _model_ours(self, kind, kc):
         f = self.fix
@@ -250,8 +281,8 @@ class Switcher:
             if f["model"]:
                 f["model"].pop()
         else:
-            f["typed"] = True
-            f["model"].append((kc, f["inj_shift"], f["group"]))
+            # зажатый пальцем Shift тоже действует на наши буквы
+            f["model"].append((kc, f["inj_shift"] or bool(self.shift), f["group"]))
 
     def _model_intruder(self, kind, kc):
         """Физическое нажатие посреди нашего исправления."""
@@ -265,9 +296,9 @@ class Switcher:
                 self.mods.discard(kc)
             return
         if name == "space" or (self.km.is_text_key(kc) and not self.mods):
-            g = f["group"] if f["typed"] else f["old_group"]
             sh = bool(self.shift)
-            f["model"].append((kc, sh, g))
+            g = self._ev_group if self._ev_group is not None else self.out.get_group()
+            f["model"].append((kc, sh, g))       # на экране — в той раскладке, что была
             f["intruders"].append((kc, sh))
         else:
             if name in MODIFIER_NAMES:
@@ -280,28 +311,30 @@ class Switcher:
             self.log("исправление прервано другими клавишами")
             self.reset()
             return
-        if not f["intruders"]:
-            return
         g = f["group"]
+        carry = f["carry"] + f["intruders"]
+        if not f["intruders"]:
+            # всё на месте; нажатия, сделанные по ходу, — начало следующего слова
+            for kc, sh in carry:
+                self._text_key(kc, sh, g)
+            return
+        # Пальцы успели нажать что-то посреди исправления: эти буквы попали в середину
+        # и, возможно, в старой раскладке. Ставим их в конец, в новой раскладке.
         have = [self.km.char(kc, grp, sh) for kc, sh, grp in f["model"]]
-        want_keys = f["desired"] + f["intruders"]
+        want_keys = f["target"] + f["intruders"]
         want = [self.km.char(kc, g, sh) for kc, sh in want_keys]
         p = 0
         while p < min(len(have), len(want)) and have[p] == want[p]:
             p += 1
         self.log(f"дописываю {len(f['intruders'])} нажатий, набранных во время исправления")
-        for _ in range(len(have) - p):
-            self._tap(self._kc["BackSpace"])
-        self._type(want_keys[p:])
-        # теперь эти нажатия стоят в конце строки — учитываем их как обычный набор
-        for kc, sh in f["intruders"]:
-            self._text_key(kc, sh, g)
+        self._begin_fix(f["model"], g, want_keys, want_keys[p:], len(have) - p,
+                        switch=False, carry=carry)
 
     def _ours(self, kind, kc):
         """True, если это событие мы сами и сгенерировали."""
         if not self.expected:
             return False
-        if time.monotonic() - self.expected_at > 2.0:   # что-то потерялось — не зависаем
+        if time.monotonic() - self.expected_at > 1.0:   # что-то потерялось — не зависаем
             self.expected.clear()
             self.fix = None
             return False
@@ -314,7 +347,8 @@ class Switcher:
         return True
 
     # --- события -----------------------------------------------------------
-    def on_event(self, kind, kc):
+    def on_event(self, kind, kc, group=None):
+        self._ev_group = group
         try:
             self._on_event(kind, kc)
         except Exception as e:  # демон не должен падать из-за одного слова
@@ -326,6 +360,9 @@ class Switcher:
             self.reset()
             return
         if kind in ("press", "release"):
+            if TRACE and (self.expected or self.fix):
+                print(f"  ev {kind} {self.kc_name.get(kc, kc)} exp0={self.expected[0] if self.expected else None} "
+                      f"n={len(self.expected)} fix={self.fix is not None}", flush=True)
             if self._ours(kind, kc):
                 return
             if self.expected and self.fix is not None:
@@ -388,7 +425,7 @@ class Switcher:
             self.on_space()
             return
         if self.km.is_text_key(kc):
-            self._text_key(kc, bool(self.shift), None)
+            self._text_key(kc, bool(self.shift), self._ev_group)
             return
         self.reset()           # Enter, Tab, стрелки, Esc... — слово закончилось без исправления
 
@@ -413,6 +450,8 @@ class Switcher:
             return
         keys, group = st.buf, st.buf_group
         st.buf = []
+        if TRACE:
+            print(f"  слово {self.km.render(keys, group)!r} группа {group}", flush=True)
         if self.query.active_window() != st.win:   # слово начато в другом окне
             st.words = []
             return

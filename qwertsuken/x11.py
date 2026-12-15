@@ -19,6 +19,7 @@ _x11.XFlush.argtypes = [ctypes.c_void_p]
 _x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
 _x11.XkbLockGroup.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint]
 _x11.XkbGetState.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p]
+_x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
 _xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
 
 XKB_USE_CORE_KBD = 0x100
@@ -76,6 +77,21 @@ class Output:
             return True
         self.request_group(group)
         return self.wait_group(group, wait)
+
+    def is_down(self, keycode):
+        """Клавиша сейчас зажата (по данным сервера)."""
+        buf = ctypes.create_string_buffer(32)
+        _x11.XQueryKeymap(self.dpy, buf)
+        return bool(buf.raw[keycode >> 3] & (1 << (keycode & 7)))
+
+    def wait_up(self, keycodes, wait=0.4):
+        """Дождаться, пока клавиши отпустят. False — не дождались."""
+        deadline = time.monotonic() + wait
+        while any(self.is_down(kc) for kc in keycodes):
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.003)
+        return True
 
     def key(self, keycode, press):
         _xtst.XTestFakeKeyEvent(self.dpy, keycode, 1 if press else 0, 0)
@@ -181,10 +197,11 @@ class Recorder:
         data = reply.data
         while data:
             ev, data = rq.EventField(None).parse_binary_value(data, self.rec.display, None, None)
+            # в state сервер кладёт и раскладку (группу XKB) на момент нажатия
             if ev.type == X.KeyPress:
-                self.on_event("press", ev.detail)
+                self.on_event("press", ev.detail, (ev.state >> 13) & 3)
             elif ev.type == X.KeyRelease:
-                self.on_event("release", ev.detail)
+                self.on_event("release", ev.detail, (ev.state >> 13) & 3)
             elif ev.type == X.ButtonPress:
                 self.on_event("button", ev.detail)
 
