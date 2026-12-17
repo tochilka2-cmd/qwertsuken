@@ -329,3 +329,45 @@ class WindowTools:
             self.d.ungrab_keyboard(X.CurrentTime)
             self.d.flush()
         return result
+
+
+class IBusGuard:
+    """Cinnamon 6 при входе сам запускает ibus-daemon (даже при im-config none).
+    IBus обрабатывает нажатия в программах асинхронно и переставляет буквы
+    исправления. Если в нём только раскладки xkb (нет китайского, японского…),
+    он не нужен — останавливаем. Следим минуту после старта: Cinnamon может
+    запустить его позже нас."""
+
+    @staticmethod
+    def only_xkb():
+        import subprocess
+        try:
+            out = subprocess.run(["gsettings", "get", "org.freedesktop.ibus.general", "preload-engines"],
+                                 capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            return False
+        import ast
+        try:
+            engines = ast.literal_eval(out.strip().replace("@as ", ""))
+        except (ValueError, SyntaxError):
+            return False
+        return all(str(e).startswith("xkb:") for e in engines)
+
+    @staticmethod
+    def running():
+        import subprocess
+        return subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "ibus-daemon"],
+                              capture_output=True).returncode == 0
+
+    @classmethod
+    def watch(cls, enabled, log, seconds=90):
+        """В отдельном потоке: пока enabled() — останавливать ibus-daemon."""
+        import subprocess, threading
+        def loop():
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                if enabled() and cls.running() and cls.only_xkb():
+                    subprocess.run(["ibus", "exit"], capture_output=True, timeout=10)
+                    log("IBus остановлен: он переставляет буквы при исправлении")
+                time.sleep(3)
+        threading.Thread(target=loop, name="ibus-guard", daemon=True).start()

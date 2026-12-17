@@ -186,6 +186,9 @@ def main():
     print(f"qwertsuken: раскладки {','.join(sw.km.layouts)}, словари {', '.join(sorted(sw.dicts))}; "
           f"{'включён' if sw.enabled else 'выключен'}", flush=True)
     worker = sw.start()
+    if os.environ.get("XDG_CURRENT_DESKTOP", "").lower().find("cinnamon") >= 0:
+        from .x11 import IBusGuard
+        IBusGuard.watch(lambda: sw.cfg.get("stop_ibus", True), lambda m: print("qwertsuken:", m, flush=True))
 
     if not args.no_tray:
         try:

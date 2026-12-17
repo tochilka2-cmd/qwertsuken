@@ -87,6 +87,12 @@ class SettingsPanel(Gtk.Box):
         p.pack_start(_row("Щелчок при исправлении", "Короткий звук, когда слово исправлено",
                           self._switch(cfg.get("sound"), lambda v: self.sw.set_option("sound", v))),
                      False, False, 0)
+        p.pack_start(_row("Останавливать IBus",
+                          "Cinnamon запускает IBus при входе, а он переставляет буквы при исправлении. "
+                          "Не трогаем, если в IBus есть китайский, японский и т. п. ввод. "
+                          "Изменение действует со следующего входа в систему.",
+                          self._switch(cfg.get("stop_ibus", True),
+                                       lambda v: self.sw.set_option("stop_ibus", v))), False, False, 0)
 
         p.pack_start(Gtk.Separator(), False, False, 4)
         p.pack_start(_label("Языки", "pk-title"), False, False, 0)

@@ -30,6 +30,7 @@ DEFAULT_CONFIG = {
     "clip_size": 50,                  # сколько записей помнить
     "excluded_apps": [],              # WM_CLASS окон, где ничего не трогаем
     "key_delay_ms": 1,                # пауза между вводимыми нажатиями
+    "stop_ibus": True,                # останавливать IBus (Cinnamon запускает его сам)
 }
 
 
