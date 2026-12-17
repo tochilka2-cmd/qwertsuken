@@ -441,10 +441,14 @@ class SettingsPanel(Gtk.Box):
         p = _page()
         cfg = self.sw.cfg
         p.pack_start(_row("История буфера обмена",
-                          "Скопированный текст запоминается. Хранится только в памяти: "
-                          "на диск не пишется, после перезапуска история пустая.",
+                          "Скопированный текст запоминается.",
                           self._switch(cfg.get("clip_history", True),
                                        lambda v: self.sw.set_option("clip_history", v))), False, False, 0)
+        p.pack_start(_row("Сохранять после перезагрузки",
+                          "История пишется в ~/.local/share/qwertsuken/clipboard.json, доступный "
+                          "только тебе. Выключишь — файл удаляется, история живёт только в памяти.",
+                          self._switch(cfg.get("clip_persist", True),
+                                       lambda v: self.sw.set_option("clip_persist", v))), False, False, 0)
         p.pack_start(_row("Запоминать выделенный текст",
                           "Выделенное мышью или клавиатурой тоже попадает в историю. "
                           "Сам буфер обмена не меняется — Ctrl+V работает как обычно.",
@@ -495,6 +499,7 @@ class SettingsPanel(Gtk.Box):
         if self.sw.clip:
             self.sw.clip.history.clear()
             self.sw.clip._changed()
+            self.sw.clip.save_now()     # стереть и с диска сразу
         self._update_clip_count()
 
     def _capture_clip_hotkey(self, _btn):

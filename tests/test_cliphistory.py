@@ -66,6 +66,32 @@ def test_preview():
     assert len(p) == 30 and p.startswith("строка 1 строка 2") and p.endswith("…")
 
 
+def test_save_and_load():
+    import os
+    import stat
+    import tempfile
+    h = History(size=3)
+    for t in ["один", "два\nстроки", "три"]:
+        h.add(t, COPY)
+    h.add("выделено", SELECTION, now=1000.0)
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "sub", "clipboard.json")
+        h.save(path)
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+        g = History(size=3)
+        assert g.load(path)
+        assert [(i.text, i.kind) for i in g.items] == [(i.text, i.kind) for i in h.items]
+        small = History(size=5)
+        small.size = 2
+        small.load(path)
+        assert len(small.items) == 2
+        with open(path, "w") as f:
+            f.write("{не json")
+        bad = History()
+        assert not bad.load(path) and bad.items == []
+    assert not History().load("/нет/такого/файла.json")
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in list(globals().items()):

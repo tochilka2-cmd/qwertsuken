@@ -7,6 +7,8 @@ CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 EXCEPTIONS_FILE = os.path.join(CONFIG_DIR, "exceptions.txt")
 LEARNED_FILE = os.path.join(CONFIG_DIR, "learned.tsv")
+DATA_DIR = os.path.join(os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")), "qwertsuken")
+CLIP_FILE = os.path.join(DATA_DIR, "clipboard.json")   # история буфера (если сохранять)
 AUTOSTART_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
                               "autostart", "qwertsuken.desktop")
 LOG_FILE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "qwertsuken.log")
@@ -24,10 +26,11 @@ DEFAULT_CONFIG = {
     "double_shift": True,             # то же по двойному нажатию Shift
     "selection_hotkey": True,         # Shift + hotkey: перевести выделенный текст
     "sound": False,                   # щелчок при автоисправлении
-    "clip_history": True,             # история буфера обмена (только в памяти)
+    "clip_history": True,             # история буфера обмена
     "clip_selections": True,          # выделенный текст тоже попадает в историю
     "clip_hotkey": "<Super>v",        # окно истории
     "clip_size": 50,                  # сколько записей помнить
+    "clip_persist": True,             # сохранять историю на диск (переживает перезагрузку)
     "excluded_apps": [],              # WM_CLASS окон, где ничего не трогаем
     "key_delay_ms": 1,                # пауза между вводимыми нажатиями
     "stop_ibus": True,                # останавливать IBus (Cinnamon запускает его сам)

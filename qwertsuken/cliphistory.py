@@ -1,7 +1,9 @@
 """История буфера обмена: чистая логика без GTK (покрыта тестами).
 
-Хранится только в памяти: на диск ничего не пишется.
+Можно сохранять на диск (файл доступен только владельцу) — см. save/load.
 """
+import json
+import os
 import time
 from dataclasses import dataclass, field
 
@@ -63,6 +65,34 @@ class History:
     def resize(self, size):
         self.size = max(5, int(size))
         del self.items[self.size:]
+
+    # --- на диск -----------------------------------------------------------
+    def save(self, path):
+        """Записать историю в path (права 600, атомарно)."""
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        data = {"version": 1, "items": [{"text": it.text, "kind": it.kind, "at": it.at}
+                                        for it in self.items]}
+        tmp = path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+
+    def load(self, path):
+        """Прочитать историю из path. Битый или чужой файл — пустая история."""
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            items = []
+            for d in data.get("items", []):
+                text, kind = d.get("text"), d.get("kind")
+                if isinstance(text, str) and text.strip() and len(text) <= MAX_TEXT \
+                        and kind in (COPY, SELECTION):
+                    items.append(Item(text, kind, float(d.get("at") or 0)))
+            self.items = items[: self.size]
+            return True
+        except (OSError, ValueError, TypeError, AttributeError):
+            return False
 
     def search(self, query):
         q = query.strip().lower()

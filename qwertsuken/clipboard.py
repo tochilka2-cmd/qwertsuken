@@ -3,9 +3,12 @@
 - Скопированное (CLIPBOARD) и выделенное (PRIMARY) попадает в историю.
   Сам буфер обмена не трогаем: Ctrl+V работает как обычно.
 - Пароли из менеджеров паролей (метка x-kde-passwordManagerHint) и всё из программ-исключений
-  в историю не попадают. История живёт только в памяти.
+  в историю не попадают. История сохраняется в ~/.local/share/qwertsuken/clipboard.json (права 600),
+  если не выключено «Сохранять после перезагрузки».
 - Выбор в окне истории кладёт текст в буфер и вставляет его в окно, где был курсор.
 """
+import os
+
 import gi
 
 gi.require_version("Gtk", "3.0")
@@ -72,6 +75,9 @@ class ClipboardManager:
         self._sel_timer = None
         self._bound = None
         self.popup = None
+        self._save_timer = None
+        if self.persist:
+            self.history.load(store.CLIP_FILE)
         self.clip.connect("owner-change", self._on_clipboard)
         self.primary.connect("owner-change", self._on_primary)
         self._kb = self._desk = None
@@ -93,6 +99,10 @@ class ClipboardManager:
     def enabled(self):
         return bool(self.sw.cfg.get("clip_history", True))
 
+    @property
+    def persist(self):
+        return self.enabled and bool(self.sw.cfg.get("clip_persist", True))
+
     def _on_option(self, key, value):
         if key in ("clip_hotkey", "clip_history"):
             self.rebind()
@@ -102,6 +112,41 @@ class ClipboardManager:
         if key == "clip_history" and not value:
             self.history.clear()
             self._changed()
+        if key in ("clip_persist", "clip_history"):
+            if self.persist:
+                self.save_now()
+            else:
+                self._forget_file()
+
+    # --- сохранение на диск --------------------------------------------------
+    def _schedule_save(self):
+        if not self.persist:
+            return
+        if self._save_timer:
+            GLib.source_remove(self._save_timer)
+        self._save_timer = GLib.timeout_add_seconds(2, self._save_tick)
+
+    def _save_tick(self):
+        self._save_timer = None
+        self.save_now()
+        return False
+
+    def save_now(self):
+        if not self.persist:
+            return
+        try:
+            self.history.save(store.CLIP_FILE)
+        except OSError as e:
+            print("qwertsuken: не удалось сохранить историю буфера:", e, flush=True)
+
+    def _forget_file(self):
+        if self._save_timer:
+            GLib.source_remove(self._save_timer)
+            self._save_timer = None
+        try:
+            os.remove(store.CLIP_FILE)
+        except OSError:
+            pass
 
     def rebind(self, suspend=False):
         """Привязать (или снять) глобальную клавишу. suspend=True — снять на время захвата."""
@@ -125,6 +170,7 @@ class ClipboardManager:
                 print(f"qwertsuken: клавиша {accel} занята другой программой")
 
     def _changed(self):
+        self._schedule_save()
         for cb in self.listeners:
             cb()
 
@@ -365,6 +411,7 @@ class HistoryPopup(Gtk.Window):
             i = self.selected_index()
             if i is not None:
                 self.mgr.history.remove(i)
+                self.mgr._changed()
                 self.refill()
             return True
         if not self.search.get_text() and len(key) == 1 and key in "123456789":
