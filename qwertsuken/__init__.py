@@ -1,2 +1,2 @@
-"""qwertsuken — автопереключатель раскладки для Linux X11."""
-__version__ = "0.5.0"
+"""qwertsuken — автопереключатель раскладки EN ↔ RU/UA для Linux (X11) и Windows."""
+__version__ = "0.6.0"
