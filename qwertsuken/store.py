@@ -49,7 +49,7 @@ DEFAULT_CONFIG = {
 }
 if WINDOWS:
     # Win+V в Windows — её собственная история буфера
-    DEFAULT_CONFIG["clip_hotkey"] = "<Super><Shift>v"
+    DEFAULT_CONFIG["clip_hotkey"] = "<Control><Alt>v"   # Win+V и Win+Shift+V заняты Windows
     DEFAULT_CONFIG["clip_selections"] = False   # в Windows нет «выделения» как буфера
 
 

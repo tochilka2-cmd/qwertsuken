@@ -185,6 +185,21 @@ class WinSwitcher:
             self.log(f"сочетание {accel_label(self.cfg.get('clip_hotkey'))} занято другой программой")
         return ok
 
+    CLIP_FALLBACKS = ("<Control><Alt>v", "<Control><Shift><Alt>v", "<Control><Alt>h", "<Super><Alt>v")
+
+    def bind_clip_hotkey_or_fallback(self):
+        """При запуске: если сочетание занято, взять первое свободное из запасных и сохранить."""
+        if self.bind_clip_hotkey() or not self.cfg.get("clip_history", True):
+            return
+        for accel in self.CLIP_FALLBACKS:
+            if accel == self.cfg.get("clip_hotkey"):
+                continue
+            self.cfg["clip_hotkey"] = accel
+            if self.bind_clip_hotkey():
+                store.save_config(self.cfg)
+                self.log(f"история буфера — по {accel_label(accel)}")
+                return
+
     # --- перехватчик (поток перехвата: быстро!) --------------------------------------
     def _hook_key(self, ev):
         if ev.extra == api.OURS or self.suspended:
@@ -211,7 +226,7 @@ class WinSwitcher:
     # --- рабочий поток -----------------------------------------------------------
     def start(self):
         self.hook.start()
-        self.bind_clip_hotkey()
+        self.bind_clip_hotkey_or_fallback()
         t = threading.Thread(target=self._worker, name="engine", daemon=True)
         t.start()
         return t
