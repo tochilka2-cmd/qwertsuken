@@ -9,7 +9,7 @@ LANG_LAYOUT = {0x0409: "us", 0x0809: "gb", 0x1009: "us", 0x0C09: "gb", 0x0419: "
 
 # скан-коды клавиш, печатающих символы (основной блок клавиатуры PC105)
 TEXT_SCANS = list(range(0x02, 0x0E)) + list(range(0x10, 0x1C)) + list(range(0x1E, 0x2A)) + \
-    list(range(0x2B, 0x36)) + [0x56]
+    list(range(0x2B, 0x36)) + [0x39, 0x56]   # 0x39 — пробел (не «текстовая», см. is_text_key)
 
 
 class WinKeymap(KeymapBase):
