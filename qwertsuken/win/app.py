@@ -683,6 +683,9 @@ def main():
     ap.add_argument("--debug", action="store_true", help="печатать решения в консоль")
     ap.add_argument("--version", action="version", version=f"qwertsuken {__version__}")
     args = ap.parse_args()
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")     # консоль Windows может не знать кириллицу
 
     if not api.single_instance():
         if ask_running_instance(b"clipboard" if args.clipboard else b"settings"):
