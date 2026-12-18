@@ -9,9 +9,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from qwertsuken.dicts import load_dictionaries
 from qwertsuken.detector import Detector
-from qwertsuken.keymap import Keymap
-
-KM = Keymap("us,ru,ua,us")
+if sys.platform == "win32":
+    # Windows: раскладки грузим сами (на сборочной машине может быть только английская)
+    from qwertsuken.win import api
+    from qwertsuken.win.keymap import WinKeymap
+    KM = WinKeymap([api.user32.LoadKeyboardLayoutW(k, 0) for k in ("00000409", "00000419", "00000422")])
+else:
+    from qwertsuken.keymap import Keymap
+    KM = Keymap("us,ru,ua,us")
 DICTS = load_dictionaries(["en", "ru", "uk"])
 EN, RU, UA = 0, 1, 2
 

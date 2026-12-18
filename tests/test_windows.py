@@ -1,0 +1,111 @@
+"""Проверки Windows-части (запускаются только на Windows, в GitHub Actions).
+
+1) раскладки: символы клавиш в us/ru/ua через ToUnicodeEx;
+2) живой тест: окно Tk, движок, «пальцы» через SendInput — ghbdtn → привет.
+"""
+import os
+import sys
+import threading
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+if sys.platform != "win32":
+    print("пропуск: не Windows")
+    sys.exit(0)
+
+from qwertsuken.win import api  # noqa: E402
+from qwertsuken.win.keymap import WinKeymap  # noqa: E402
+
+HKLS = [api.user32.LoadKeyboardLayoutW(k, 0) for k in ("00000409", "00000419", "00000422")]
+
+
+def test_keymap_chars():
+    km = WinKeymap(HKLS)
+    assert km.layouts == ["us", "ru", "ua"], km.layouts
+    assert km.render(km.keys_for("ghbdtn", 0), 1) == "привет"
+    assert km.render(km.keys_for("Ghbdtn?", 0), 1) == "Привет,"
+    assert km.render(km.keys_for("ghbdsn", 0), 2) == "привіт"
+    assert km.char(0x10, 0) == "q" and km.char(0x10, 1) == "й" and km.char(0x10, 0, True) == "Q"
+    assert km.is_text_key(0x1A) and not km.is_text_key(0x39)   # [ / х — да, пробел — нет
+
+
+def test_parse_accel():
+    from qwertsuken.win.engine import accel_label, parse_accel
+    assert parse_accel("<Super><Shift>v") == (api.MOD_WIN | api.MOD_SHIFT, ord("V"))
+    assert parse_accel("<Control><Alt>F5") == (api.MOD_CONTROL | api.MOD_ALT, 0x74)
+    assert accel_label("<Control><Shift>v") == "Ctrl+Shift+V"
+
+
+def _physical(text, km, group=0, delay=0.04):
+    """Напечатать text «пальцами»: скан-коды через SendInput без метки программы."""
+    for ch in text:
+        if ch == " ":
+            scan, sh = 0x39, False
+        else:
+            scan, sh = km.key_for(ch, group)
+        ev = []
+        if sh:
+            ev.append(api._key_input(scan=0x2A, flags=api.KEYEVENTF_SCANCODE, extra=0))
+        ev.append(api._key_input(scan=scan, flags=api.KEYEVENTF_SCANCODE, extra=0))
+        ev.append(api._key_input(scan=scan, flags=api.KEYEVENTF_SCANCODE | api.KEYEVENTF_KEYUP, extra=0))
+        if sh:
+            ev.append(api._key_input(scan=0x2A, flags=api.KEYEVENTF_SCANCODE | api.KEYEVENTF_KEYUP, extra=0))
+        api.send(ev)
+        time.sleep(delay)
+
+
+def test_live_correction():
+    """Окно с полем ввода; движок исправляет «ghbdtn rfr ltkf» на «привет как дела»."""
+    import tkinter as tk
+    os.environ.setdefault("APPDATA", os.path.join(os.getcwd(), "tmp-appdata"))
+    from qwertsuken.win.engine import WinSwitcher
+    for h in HKLS:                       # раскладки должны быть в списке Windows
+        api.user32.LoadKeyboardLayoutW(f"{h & 0xFFFF:08X}", 1)
+    sw = WinSwitcher(debug=True)
+    sw.km = WinKeymap(HKLS)
+    sw.det.km = sw.km
+    sw.start()
+    root = tk.Tk()
+    root.title("qwertsuken-test")
+    ent = tk.Text(root, width=60, height=4)
+    ent.pack()
+    root.update()
+    root.focus_force()
+    ent.focus_force()
+    root.update()
+    api.request_hkl(HKLS[0], int(root.frame(), 16))
+    result = {}
+
+    def typist():
+        time.sleep(1.0)
+        _physical("ghbdtn rfr ltkf ", sw.km, 0, delay=0.06)
+        time.sleep(1.0)
+        _physical("ghbdtn hello rfr world ", sw.km, 0, delay=0.03)
+        time.sleep(1.5)
+        result["done"] = True
+
+    threading.Thread(target=typist, daemon=True).start()
+    t0 = time.time()
+    while "done" not in result and time.time() - t0 < 30:
+        root.update()
+        time.sleep(0.01)
+    text = ent.get("1.0", "end").strip()
+    root.destroy()
+    sw.stop()
+    print("в окне:", repr(text))
+    assert text.startswith("привет как дела"), text
+
+
+if __name__ == "__main__":
+    fails = 0
+    only = sys.argv[1:]
+    for name, fn in list(globals().items()):
+        if name.startswith("test_") and (not only or name in only):
+            try:
+                fn()
+                print("ok  ", name)
+            except AssertionError as e:
+                fails += 1
+                print("FAIL", name, e)
+    sys.exit(1 if fails else 0)

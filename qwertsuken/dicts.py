@@ -1,11 +1,30 @@
-"""Словари: проверка слов через libhunspell и модель буквенных биграмм для незнакомых слов."""
+"""Словари: проверка слов через hunspell и модель буквенных биграмм для незнакомых слов.
+
+hunspell — системная libhunspell (Linux), а если её нет (Windows, macOS) —
+spylls, тот же hunspell на чистом Python. Словари (.aff/.dic) ищутся в системных
+папках, в папке dicts рядом с программой и в $QWERTSUKEN_DICTS.
+"""
 import ctypes
 import ctypes.util
 import math
 import os
+import sys
 from collections import Counter
 
-HUNSPELL_DIRS = ["/usr/share/hunspell", "/usr/share/myspell", "/usr/share/myspell/dicts"]
+
+def _dict_dirs():
+    dirs = []
+    if os.environ.get("QWERTSUKEN_DICTS"):
+        dirs.append(os.environ["QWERTSUKEN_DICTS"])
+    here = os.path.dirname(os.path.abspath(__file__))
+    base = getattr(sys, "_MEIPASS", None) or os.path.dirname(here)   # PyInstaller или папка проекта
+    dirs.append(os.path.join(base, "dicts"))
+    dirs += ["/usr/share/hunspell", "/usr/share/myspell", "/usr/share/myspell/dicts",
+             "/Library/Spelling", os.path.expanduser("~/Library/Spelling")]
+    return dirs
+
+
+HUNSPELL_DIRS = _dict_dirs()
 DICT_NAMES = {"en": ["en_US", "en_GB"], "ru": ["ru_RU"], "uk": ["uk_UA"]}
 
 # Однобуквенные слова: hunspell считает словом любую букву, поэтому держим свой список.
@@ -15,14 +34,19 @@ _lib = None
 
 
 def _hunspell_lib():
+    """libhunspell или False, если её нет в системе."""
     global _lib
     if _lib is None:
-        name = ctypes.util.find_library("hunspell-1.7") or "libhunspell-1.7.so.0"
-        _lib = ctypes.CDLL(name)
-        _lib.Hunspell_create.restype = ctypes.c_void_p
-        _lib.Hunspell_create.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
-        _lib.Hunspell_spell.restype = ctypes.c_int
-        _lib.Hunspell_spell.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        try:
+            name = ctypes.util.find_library("hunspell-1.7") or "libhunspell-1.7.so.0"
+            lib = ctypes.CDLL(name)
+            lib.Hunspell_create.restype = ctypes.c_void_p
+            lib.Hunspell_create.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+            lib.Hunspell_spell.restype = ctypes.c_int
+            lib.Hunspell_spell.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+            _lib = lib
+        except (OSError, AttributeError):
+            _lib = False
     return _lib
 
 
@@ -39,8 +63,13 @@ class Dictionary:
     def __init__(self, lang, base):
         self.lang = lang
         lib = _hunspell_lib()
-        self._h = lib.Hunspell_create((base + ".aff").encode(), (base + ".dic").encode())
-        self._spell = lib.Hunspell_spell
+        if lib:
+            h = lib.Hunspell_create((base + ".aff").encode(), (base + ".dic").encode())
+            self._check = lambda w: bool(lib.Hunspell_spell(h, w.encode("utf-8")))
+        else:
+            from spylls.hunspell import Dictionary as _Spylls
+            d = _Spylls.from_files(base)
+            self._check = d.lookup
         self._cache = {}
         self.bigrams = BigramModel.from_dic(base + ".dic")
 
@@ -52,7 +81,7 @@ class Dictionary:
             if len(word) == 1:
                 r = word.lower() in SINGLE_LETTER_WORDS.get(self.lang, ())
             else:
-                r = bool(self._spell(self._h, word.encode("utf-8")))
+                r = self._check(word)
             if len(self._cache) > 50000:
                 self._cache.clear()
             self._cache[word] = r

@@ -3,19 +3,31 @@ import json
 import os
 import sys
 
-CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "qwertsuken")
+WINDOWS = sys.platform == "win32"
+MACOS = sys.platform == "darwin"
+
+if WINDOWS:
+    _APPDATA = os.environ.get("APPDATA") or os.path.expanduser("~\\AppData\\Roaming")
+    _LOCAL = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~\\AppData\\Local")
+    CONFIG_DIR = os.path.join(_APPDATA, "Qwertsuken")
+else:
+    CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "qwertsuken")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 EXCEPTIONS_FILE = os.path.join(CONFIG_DIR, "exceptions.txt")
 LEARNED_FILE = os.path.join(CONFIG_DIR, "learned.tsv")
-DATA_DIR = os.path.join(os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")), "qwertsuken")
+DATA_DIR = CONFIG_DIR if WINDOWS else \
+    os.path.join(os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")), "qwertsuken")
 CLIP_FILE = os.path.join(DATA_DIR, "clipboard.json")   # история буфера (если сохранять)
 AUTOSTART_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
                               "autostart", "qwertsuken.desktop")
-LOG_FILE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "qwertsuken.log")
+LOG_FILE = os.path.join(_LOCAL, "Qwertsuken", "qwertsuken.log") if WINDOWS else \
+    os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "qwertsuken.log")
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INSTALLED = PROJECT_DIR == "/usr/lib/qwertsuken"   # установлен из .deb
 SOCKET_FILE = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.dirname(LOG_FILE),
                            "qwertsuken.sock")
+ICON_PNG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", "qwertsuken.png")
+ICON_OFF_PNG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", "qwertsuken-off.png")
 ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", "qwertsuken.svg")
 ICON_OFF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", "qwertsuken-off.svg")
 
@@ -35,6 +47,10 @@ DEFAULT_CONFIG = {
     "key_delay_ms": 1,                # пауза между вводимыми нажатиями
     "stop_ibus": True,                # останавливать IBus (Cinnamon запускает его сам)
 }
+if WINDOWS:
+    # Win+V в Windows — её собственная история буфера
+    DEFAULT_CONFIG["clip_hotkey"] = "<Super><Shift>v"
+    DEFAULT_CONFIG["clip_selections"] = False   # в Windows нет «выделения» как буфера
 
 
 def _atomic_write(path, text):
@@ -90,7 +106,25 @@ def save_learned(learned):
     _atomic_write(LEARNED_FILE, "".join(f"{w}\t{l}\n" for w, l in sorted(learned.items())))
 
 
+_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def _win_exe():
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}"'
+    pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    return f'"{pyw if os.path.exists(pyw) else sys.executable}" -m qwertsuken'
+
+
 def autostart_enabled():
+    if WINDOWS:
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY) as k:
+                winreg.QueryValueEx(k, "Qwertsuken")
+            return True
+        except OSError:
+            return False
     return os.path.exists(AUTOSTART_FILE)
 
 
@@ -103,6 +137,17 @@ def command_line(*args):
 
 
 def set_autostart(on):
+    if WINDOWS:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            if on:
+                winreg.SetValueEx(k, "Qwertsuken", 0, winreg.REG_SZ, _win_exe())
+            else:
+                try:
+                    winreg.DeleteValue(k, "Qwertsuken")
+                except OSError:
+                    pass
+        return
     if not on:
         if os.path.exists(AUTOSTART_FILE):
             os.remove(AUTOSTART_FILE)
@@ -120,6 +165,8 @@ X-GNOME-Autostart-enabled=true
 
 def migrate_from_perekluk():
     """Программа раньше называлась perekluk: переносим настройки и автозапуск."""
+    if WINDOWS:
+        return
     base = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
     old_dir = os.path.join(base, "perekluk")
     if os.path.isdir(old_dir) and not os.path.exists(CONFIG_DIR):

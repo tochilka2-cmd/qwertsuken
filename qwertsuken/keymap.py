@@ -6,6 +6,8 @@
 import ctypes
 import ctypes.util
 
+from .keymap_base import LAYOUT_LANG, KeymapBase  # noqa: F401  (LAYOUT_LANG — для старого кода)
+
 _xkb = ctypes.CDLL(ctypes.util.find_library("xkbcommon") or "libxkbcommon.so.0")
 
 
@@ -26,12 +28,9 @@ _xkb.xkb_keysym_to_utf32.argtypes = [ctypes.c_uint32]
 _xkb.xkb_keysym_get_name.restype = ctypes.c_int
 _xkb.xkb_keysym_get_name.argtypes = [ctypes.c_uint32, ctypes.c_char_p, ctypes.c_size_t]
 
-# Код раскладки XKB -> язык словаря
-LAYOUT_LANG = {"us": "en", "gb": "en", "ru": "ru", "ua": "uk"}
-
-
-class Keymap:
+class Keymap(KeymapBase):
     def __init__(self, layout="us,ru,ua", variant="", model="pc105", rules="evdev", options=""):
+        super().__init__()
         self.layouts = layout.split(",")
         self._ctx = _xkb.xkb_context_new(0)
         names = _RuleNames(rules.encode(), model.encode(), layout.encode(),
@@ -40,19 +39,6 @@ class Keymap:
         if not self._km:
             raise RuntimeError(f"xkbcommon не смог собрать раскладку {layout!r}")
         self._cache = {}
-        self._rev = {}
-
-    def lang(self, group):
-        if 0 <= group < len(self.layouts):
-            return LAYOUT_LANG.get(self.layouts[group])
-        return None
-
-    def group_for(self, lang):
-        """Первая группа с этим языком (у пользователя бывает us дважды)."""
-        for i, lay in enumerate(self.layouts):
-            if LAYOUT_LANG.get(lay) == lang:
-                return i
-        return None
 
     def keysym(self, keycode, group=0, level=0):
         out = ctypes.POINTER(ctypes.c_uint32)()
@@ -73,34 +59,5 @@ class Keymap:
             self._cache[key] = chr(cp) if cp >= 0x20 and cp != 0x7F else ""
         return self._cache[key]
 
-    def render(self, keys, group):
-        """Строка, которую дали бы нажатия keys [(keycode, shift)] в группе group."""
-        return "".join(self.char(kc, group, sh) for kc, sh in keys)
-
-    def is_text_key(self, keycode):
-        """Клавиша печатает символ (не пробел) хоть в одной раскладке."""
-        for g in range(len(self.layouts)):
-            c = self.char(keycode, g)
-            if c and not c.isspace():
-                return True
-        return False
-
-    def _reverse(self, group):
-        rev = self._rev.get(group)
-        if rev is None:
-            rev = {}
-            for kc in range(8, 256):
-                for sh in (False, True):
-                    c = self.char(kc, group, sh)
-                    if c and c not in rev:
-                        rev[c] = (kc, sh)
-            self._rev[group] = rev
-        return rev
-
-    def key_for(self, ch, group):
-        """(keycode, shift), дающие ch в группе, или None."""
-        return self._reverse(group).get(ch)
-
-    def keys_for(self, text, group):
-        """Обратное отображение: какие нажатия дают text в группе."""
-        return [self._reverse(group)[c] for c in text]
+    def keycodes(self):
+        return range(8, 256)

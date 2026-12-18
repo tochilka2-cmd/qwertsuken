@@ -1,0 +1,4 @@
+spylls==0.1.7
+pystray==0.19.5
+pillow==11.0.0
+pyinstaller==6.11.1
