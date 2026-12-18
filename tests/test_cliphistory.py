@@ -77,7 +77,8 @@ def test_save_and_load():
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "sub", "clipboard.json")
         h.save(path)
-        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+        if os.name == "posix":   # в Windows права другие — файл лежит в профиле пользователя
+            assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
         g = History(size=3)
         assert g.load(path)
         assert [(i.text, i.kind) for i in g.items] == [(i.text, i.kind) for i in h.items]
