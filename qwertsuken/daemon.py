@@ -28,12 +28,15 @@ class Word:
     group: int                    # в какой раскладке слово сейчас на экране
     corrected: bool = False
     orig_group: int = None        # до автоисправления (для отмены)
+    orig_keys: list = None        # нажатия до исправления опечатки (для отмены)
+    retro: int = 0                # сколько предыдущих слов исправлено вместе с этим
 
 
 @dataclass
 class State:
     buf: list = field(default_factory=list)   # [(keycode, shift)] текущего слова
     buf_group: int = 0
+    buf_manual: int = None                     # текущее слово переведено вручную из этой группы
     words: list = field(default_factory=list)  # слова подряд, каждое + один пробел
     win: int = 0                               # окно, где набирались эти слова
 
@@ -72,6 +75,7 @@ class Switcher:
         self.last_shift_tap = 0.0
         self.shift_clean = False   # между нажатием и отпусканием Shift не было других клавиш
         self.pending_selection = False  # Shift+Pause: ждём отпускания Shift
+        self.pending_manual = False     # Pause нажата посреди исправления — выполним после
         self.listeners = []        # колбэки для иконки
         self.option_listeners = []  # колбэки (ключ, значение) при смене настройки
         self.clip = None            # история буфера (создаётся вместе с треем)
@@ -91,7 +95,7 @@ class Switcher:
         return names
 
     def log(self, *a):
-        if self.debug:
+        if self.debug or self.cfg.get("log_words"):
             print("qwertsuken:", *a, flush=True)
 
     def _enabled_dicts(self):
@@ -127,6 +131,7 @@ class Switcher:
 
     def reset(self):
         self.st.buf = []
+        self.st.buf_manual = None
         self.st.words = []
 
     # исключения: «никогда не исправлять»
@@ -295,6 +300,10 @@ class Switcher:
             if name in MODIFIER_NAMES:
                 self.mods.discard(kc)
             return
+        if name == self.cfg.get("hotkey") and not self.shift:
+            # второе нажатие Pause, пока печатается исправление: выполним, когда закончим
+            self.pending_manual = True
+            return
         if name == "space" or (self.km.is_text_key(kc) and not self.mods):
             sh = bool(self.shift)
             g = self._ev_group if self._ev_group is not None else self.out.get_group()
@@ -309,6 +318,7 @@ class Switcher:
         f, self.fix = self.fix, None
         if f["broken"]:
             self.log("исправление прервано другими клавишами")
+            self.pending_manual = False
             self.reset()
             return
         g = f["group"]
@@ -317,6 +327,9 @@ class Switcher:
             # всё на месте; нажатия, сделанные по ходу, — начало следующего слова
             for kc, sh in carry:
                 self._text_key(kc, sh, g)
+            if self.pending_manual and self.fix is None and not self.expected:
+                self.pending_manual = False
+                self.manual()
             return
         # Пальцы успели нажать что-то посреди исправления: эти буквы попали в середину
         # и, возможно, в старой раскладке. Ставим их в конец, в новой раскладке.
@@ -337,6 +350,7 @@ class Switcher:
         if time.monotonic() - self.expected_at > 1.0:   # что-то потерялось — не зависаем
             self.expected.clear()
             self.fix = None
+            self.pending_manual = False
             return False
         if self.expected[0] != (kind, kc):
             return False
@@ -436,6 +450,7 @@ class Switcher:
             self.on_space()
             return
         if not st.buf:
+            st.buf_manual = None
             st.buf_group = self.out.get_group() if group is None else group
             win = self.query.active_window()
             if win != st.win:      # другое окно — прошлые слова к этому тексту не относятся
@@ -448,17 +463,36 @@ class Switcher:
         if not st.buf:
             st.words = []
             return
-        keys, group = st.buf, st.buf_group
-        st.buf = []
+        keys, group, manual_from = st.buf, st.buf_group, st.buf_manual
+        st.buf, st.buf_manual = [], None
         if TRACE:
             print(f"  слово {self.km.render(keys, group)!r} группа {group}", flush=True)
         if self.query.active_window() != st.win:   # слово начато в другом окне
             st.words = []
             return
+        if manual_from is not None:
+            # слово перевели клавишей до пробела — решение уже принято человеком
+            self.remove_exception(self.km.render(keys, manual_from))
+            self.learn(self.km.render(keys, manual_from), self.km.lang(group))
+            self.det.note_word(self.km.lang(group))
+            st.words.append(Word(keys, group, True, manual_from))
+            del st.words[:-5]
+            return
         dec = self.det.decide(keys, group)
         if dec and self.excluded():
             dec = None
         if not dec:
+            typo = self.det.fix_typo(keys, group) if self.cfg.get("spellcheck", True) else None
+            if typo and not self.excluded():
+                new_keys, word = typo
+                self.log(f"опечатка {self.km.render(keys, group)!r} -> {word!r}")
+                st.words.append(Word(new_keys, group, True, group, orig_keys=list(keys)))
+                del st.words[:-5]
+                self.det.note_word(self.km.lang(group))
+                self.play_sound()
+                sp = (self._kc["space"], False, group)
+                self._rewrite([(kc, sh, group) for kc, sh in keys] + [sp], group, [(new_keys, True)])
+                return
             self.det.note_word(self.det.classify(keys, group))
             st.words.append(Word(keys, group))
             del st.words[:-5]
@@ -479,15 +513,32 @@ class Switcher:
                  + (f", и ещё {k} слов(а) до него" if k else ""))
         for w in prev:
             w.corrected, w.orig_group, w.group = True, w.group, dec.group
-        st.words.append(Word(keys, dec.group, True, group))
+        fixed = self._typo_in_new_layout(keys, dec)
+        st.words.append(Word(fixed, dec.group, True, group, retro=len(prev),
+                             orig_keys=list(keys) if fixed is not keys else None))
         del st.words[:-5]
         self.det.note_word(dec.lang)
         self.play_sound()
-        self._rewrite(tail, dec.group, [(w.keys, True) for w in prev] + [(keys, True)])
+        self._rewrite(tail, dec.group, [(w.keys, True) for w in prev] + [(fixed, True)])
+
+    def _typo_in_new_layout(self, keys, dec):
+        """«ghdbtn» → не «првиет», а «привет»: слово не из словаря — ищем опечатку."""
+        if not self.cfg.get("spellcheck", True) or not dec.reason.startswith("биграммы"):
+            return keys
+        t = self.det.fix_typo(keys, dec.group)
+        if t:
+            self.log(f"и опечатка: {dec.word!r} -> {t[1]!r}")
+            return t[0]
+        return keys
 
     def manual(self):
-        """Pause / двойной Shift: исправить слово или отменить автоисправление."""
+        """Pause / двойной Shift: исправить слово или отменить исправление.
+
+        Работает сколько угодно раз подряд: каждое нажатие переключает слово туда-обратно."""
         st = self.st
+        if self.fix is not None:
+            self.pending_manual = True      # ещё печатаем прошлое исправление
+            return
         if st.buf:
             target = self.det.other_lang(self.km.lang(st.buf_group))
             g = self.km.group_for(target) if target else None
@@ -495,28 +546,48 @@ class Switcher:
                 return
             self.log("вручную (текущее слово) ->", target)
             keys, old = list(st.buf), st.buf_group
+            if st.buf_manual is None:
+                st.buf_manual = old
+            elif st.buf_manual == g:
+                st.buf_manual = None        # вернули как было — пусть решает автомат
             st.buf_group = g
             self._rewrite([(kc, sh, old) for kc, sh in keys], g, [(keys, False)])
             return
         if st.words:
+            space = self._kc["space"]
             w = st.words[-1]
             if w.corrected:
+                # отмена: вернуть как было набрано (и слова, исправленные вместе с этим)
+                batch = [w]
+                prev = st.words[-1 - w.retro:-1] if w.retro else []
+                if prev and len(prev) == w.retro and all(
+                        p.corrected and p.group == w.group and p.orig_group == w.orig_group for p in prev):
+                    batch = prev + [w]
                 g = w.orig_group
-                self.add_exception(self.km.render(w.keys, g))
-                self.learn(self.km.render(w.keys, g), None)
+                orig = w.orig_keys or w.keys
+                self.add_exception(self.km.render(orig, g))
+                self.learn(self.km.render(orig, g), None)
                 self.log("отмена исправления, слово запомнено как исключение")
-                w.corrected = False
-            else:
-                target = self.det.other_lang(self.km.lang(w.group))
-                g = self.km.group_for(target) if target else None
-                if g is None:
-                    return
-                self.log("вручную (последнее слово) ->", target, "— запомнено")
-                self.learn(self.km.render(w.keys, w.group), target)
-                w.corrected, w.orig_group = True, w.group
-            old, w.group = w.group, g
-            self.det.note_word(self.km.lang(g))
-            tail = [(kc, sh, old) for kc, sh in w.keys] + [(self._kc["space"], False, old)]
+                tail, pieces = [], []
+                for x in batch:
+                    tail += [(kc, sh, x.group) for kc, sh in x.keys] + [(space, False, x.group)]
+                    x.keys = x.orig_keys or x.keys
+                    pieces.append((x.keys, True))
+                    x.corrected, x.group, x.orig_keys, x.retro = False, g, None, 0
+                self.det.note_word(self.km.lang(g))
+                self._rewrite(tail, g, pieces)
+                return
+            target = self.det.other_lang(self.km.lang(w.group))
+            g = self.km.group_for(target) if target else None
+            if g is None:
+                return
+            self.log("вручную (последнее слово) ->", target, "— запомнено")
+            self.remove_exception(self.km.render(w.keys, w.group))
+            self.learn(self.km.render(w.keys, w.group), target)
+            old = w.group
+            w.corrected, w.orig_group, w.group, w.retro = True, old, g, 0
+            self.det.note_word(target)
+            tail = [(kc, sh, old) for kc, sh in w.keys] + [(space, False, old)]
             self._rewrite(tail, g, [(w.keys, True)])
             return
         # слова нет — просто переключить раскладку

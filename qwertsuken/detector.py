@@ -154,6 +154,64 @@ class Detector:
             return Decision(best[1], best[0], best[2], f"биграммы {alt_score - cur_score:.1f}")
         return None
 
+    TYPO_MIN_LEN = 5
+
+    def fix_typo(self, keys, group):
+        """Опечатка в своей раскладке: соседняя клавиша, переставленные, лишняя или
+        пропущенная буква. Возвращает (новые_keys, слово) или None, если вариант не один.
+
+        Только строчные слова от 5 букв: имена, сокращения и короткий сленг не трогаем."""
+        lang = self.km.lang(group)
+        if lang not in self.dicts or not keys:
+            return None
+        text = self.km.render(keys, group)
+        if text.lower() in self.exceptions or text.lower() in self.learned:
+            return None
+        chars = [self.km.char(kc, group, sh) for kc, sh in keys]
+        i0, j0 = 0, len(chars)
+        while i0 < j0 and not chars[i0].isalpha():
+            i0 += 1
+        while j0 > i0 and not chars[j0 - 1].isalpha():
+            j0 -= 1
+        word = "".join(chars[i0:j0])
+        if len(word) < self.TYPO_MIN_LEN or not word.isalpha() or not word.islower():
+            return None
+        if self.known(lang, word):
+            return None
+        letters = [kc for kc in self.km.letter_keys() if self.km.char(kc, group).isalpha()]
+        mid = list(keys[i0:j0])
+
+        def variants():
+            n = len(mid)
+            for i in range(n - 1):                      # переставленные соседние
+                if mid[i] != mid[i + 1]:
+                    yield 0, mid[:i] + [mid[i + 1], mid[i]] + mid[i + 2:]
+            for i in range(n):                          # соседняя клавиша вместо нужной
+                for kc in self.km.neighbors(mid[i][0]):
+                    yield 1, mid[:i] + [(kc, False)] + mid[i + 1:]
+            for i in range(1, n - 1):                   # лишняя буква внутри слова:
+                near = (mid[i - 1][0], mid[i + 1][0])        # задета соседняя или нажата дважды
+                if mid[i][0] in near or any(mid[i][0] in self.km.neighbors(k) for k in near):
+                    yield 1, mid[:i] + mid[i + 1:]
+            for i in range(n + 1):                      # пропущенная буква
+                for kc in letters:
+                    yield 2, mid[:i] + [(kc, False)] + mid[i:]
+
+        found = {}
+        for rank, v in variants():
+            w = "".join(self.km.char(kc, group, sh) for kc, sh in v)
+            if w == word or not w.isalpha() or w in found or len(w) < self.TYPO_MIN_LEN:
+                continue
+            if self.known(lang, w):
+                found[w] = (rank, v)
+        if not found:
+            return None
+        if len(found) != 1:
+            return None          # несколько вариантов («pleas»: please, plead) — не угадываем
+        w = next(iter(found))
+        new_keys = list(keys[:i0]) + found[w][1] + list(keys[j0:])
+        return new_keys, self.km.render(new_keys, group)
+
     def convert_text(self, text):
         """Перевод произвольного текста (выделения) в другую раскладку.
 

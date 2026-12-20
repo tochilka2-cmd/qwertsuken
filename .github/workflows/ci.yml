@@ -33,7 +33,7 @@ jobs:
         run: python tests/test_windows.py test_keymap_chars test_parse_accel
       - name: Live typing test
         continue-on-error: true
-        run: python tests/test_windows.py test_live_correction
+        run: python tests/test_windows.py test_live_correction test_live_undo_repeats test_live_manual_before_space_kept test_live_typo
       - name: Build
         run: powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
       - name: Smoke test of the .exe

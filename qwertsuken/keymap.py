@@ -29,6 +29,7 @@ _xkb.xkb_keysym_get_name.restype = ctypes.c_int
 _xkb.xkb_keysym_get_name.argtypes = [ctypes.c_uint32, ctypes.c_char_p, ctypes.c_size_t]
 
 class Keymap(KeymapBase):
+    scan_offset = 8      # evdev: код клавиши X11 = скан-код + 8
     def __init__(self, layout="us,ru,ua", variant="", model="pc105", rules="evdev", options=""):
         super().__init__()
         self.layouts = layout.split(",")

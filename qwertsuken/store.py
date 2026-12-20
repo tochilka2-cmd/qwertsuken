@@ -46,6 +46,8 @@ DEFAULT_CONFIG = {
     "excluded_apps": [],              # WM_CLASS окон, где ничего не трогаем
     "key_delay_ms": 1,                # пауза между вводимыми нажатиями
     "stop_ibus": True,                # останавливать IBus (Cinnamon запускает его сам)
+    "spellcheck": True,               # исправлять опечатки (првиет → привет)
+    "log_words": False,               # писать решения (со словами) в журнал — для отладки
 }
 if WINDOWS:
     # Win+V в Windows — её собственная история буфера

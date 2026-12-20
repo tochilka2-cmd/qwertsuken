@@ -369,6 +369,10 @@ class SettingsWindow(tk.Toplevel):
         self._check(_row(p, "Запускать при входе в Windows"), store.autostart_enabled(), store.set_autostart)
         self._check(_row(p, "Щелчок при исправлении", "Короткий звук, когда слово исправлено"),
                     cfg.get("sound"), lambda v: self.sw.set_option("sound", v))
+        self._check(_row(p, "Исправлять опечатки", "«првиет» → «привет»: переставленные, пропущенные, "
+                         "лишние буквы и соседняя клавиша. Только слова от 5 строчных букв и только "
+                         "если вариант один. Отмена — клавишей исправления."),
+                    cfg.get("spellcheck", True), lambda v: self.sw.set_option("spellcheck", v))
         ttk.Separator(p).pack(fill="x", pady=8)
         ttk.Label(p, text="Языки", font=FONT_TITLE).pack(anchor="w")
         ttk.Label(p, text="Между какими языками угадывать раскладку. Раскладки должны быть "
@@ -583,8 +587,9 @@ class SettingsWindow(tk.Toplevel):
         ttk.Label(p, text=f"Раскладки: {', '.join(self.sw.km.layouts)}\n"
                   f"Словари: {', '.join(sorted(self.sw.all_dicts))}", font=FONT,
                   justify="left").pack(anchor="w", pady=8)
-        ttk.Label(p, text="В журнал пишутся только служебные сообщения и ошибки, набранные слова "
-                  "туда не попадают.", font=HINT, wraplength=600, justify="left").pack(anchor="w")
+        self._check(_row(p, "Записывать решения в журнал", "Для поиска ошибок: какое слово и почему "
+                         "исправлено. В журнал попадут набранные слова — включай ненадолго."),
+                    self.sw.cfg.get("log_words", False), lambda v: self.sw.set_option("log_words", v))
         bar = ttk.Frame(p)
         bar.pack(anchor="w", pady=8)
         ttk.Button(bar, text="Открыть журнал", command=lambda: _open(store.LOG_FILE)).pack(side="left")

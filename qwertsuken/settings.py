@@ -87,6 +87,12 @@ class SettingsPanel(Gtk.Box):
         p.pack_start(_row("Щелчок при исправлении", "Короткий звук, когда слово исправлено",
                           self._switch(cfg.get("sound"), lambda v: self.sw.set_option("sound", v))),
                      False, False, 0)
+        p.pack_start(_row("Исправлять опечатки",
+                          "Переставленные, пропущенные, лишние буквы и соседняя клавиша: "
+                          "«првиет» → «привет». Только слова от 5 строчных букв и только если "
+                          "вариант один. Отмена — той же клавишей, слово запомнится.",
+                          self._switch(cfg.get("spellcheck", True),
+                                       lambda v: self.sw.set_option("spellcheck", v))), False, False, 0)
         p.pack_start(_row("Останавливать IBus",
                           "Cinnamon запускает IBus при входе, а он переставляет буквы при исправлении. "
                           "Не трогаем, если в IBus есть китайский, японский и т. п. ввод. "
@@ -568,8 +574,12 @@ class SettingsPanel(Gtk.Box):
         layouts = ", ".join(self.sw.km.layouts)
         dicts = ", ".join(LANG_NAMES.get(l, l) for l in sorted(self.sw.all_dicts))
         p.pack_start(_label(f"Раскладки: {layouts}\nСловари: {dicts}"), False, False, 0)
-        p.pack_start(_label("В журнал пишутся только служебные сообщения и ошибки, "
-                            "набранные слова туда не попадают.", "pk-hint"), False, False, 0)
+        p.pack_start(_row("Записывать решения в журнал",
+                          "Для поиска ошибок: какое слово и почему исправлено. В журнал попадут "
+                          "набранные слова — включай ненадолго. Без этого пишутся только "
+                          "служебные сообщения.",
+                          self._switch(self.sw.cfg.get("log_words", False),
+                                       lambda v: self.sw.set_option("log_words", v))), False, False, 0)
         b1 = Gtk.Button(label="Открыть журнал")
         b1.connect("clicked", lambda *_: self._open(store.LOG_FILE))
         b2 = Gtk.Button(label="Папка настроек")

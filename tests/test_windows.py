@@ -38,8 +38,13 @@ def test_parse_accel():
 
 
 def _physical(text, km, group=0, delay=0.04):
-    """Напечатать text «пальцами»: скан-коды через SendInput без метки программы."""
+    """Напечатать text «пальцами»: скан-коды через SendInput без метки программы.
+    «|» — нажать Pause (клавиша исправления)."""
     for ch in text:
+        if ch == "|":
+            api.send(api.vk_events(api.VK_PAUSE, extra=0))
+            time.sleep(0.3)
+            continue
         if ch == " ":
             scan, sh = 0x39, False
         else:
@@ -55,8 +60,8 @@ def _physical(text, km, group=0, delay=0.04):
         time.sleep(delay)
 
 
-def test_live_correction():
-    """Окно с полем ввода; движок исправляет «ghbdtn rfr ltkf» на «привет как дела»."""
+def _live(script, timeout=40):
+    """Окно с полем ввода и движок; script(sw) печатает «пальцами». Возвращает текст окна."""
     import tkinter as tk
     os.environ.setdefault("APPDATA", os.path.join(os.getcwd(), "tmp-appdata"))
     from qwertsuken.win.engine import WinSwitcher
@@ -79,22 +84,57 @@ def test_live_correction():
 
     def typist():
         time.sleep(1.0)
-        _physical("ghbdtn rfr ltkf ", sw.km, 0, delay=0.06)
-        time.sleep(1.0)
-        _physical("ghbdtn hello rfr world ", sw.km, 0, delay=0.03)
+        script(sw)
         time.sleep(1.5)
         result["done"] = True
 
     threading.Thread(target=typist, daemon=True).start()
     t0 = time.time()
-    while "done" not in result and time.time() - t0 < 30:
+    while "done" not in result and time.time() - t0 < timeout:
         root.update()
         time.sleep(0.01)
     text = ent.get("1.0", "end").strip()
     root.destroy()
     sw.stop()
     print("в окне:", repr(text))
+    return text
+
+
+def test_live_correction():
+    """Движок исправляет «ghbdtn rfr ltkf» на «привет как дела»."""
+    def script(sw):
+        _physical("ghbdtn rfr ltkf ", sw.km, 0, delay=0.06)
+        time.sleep(1.0)
+        _physical("ghbdtn hello rfr world ", sw.km, 0, delay=0.03)
+    text = _live(script)
     assert text.startswith("привет как дела"), text
+
+
+def test_live_undo_repeats():
+    """Pause после исправления отменяет, ещё раз — возвращает, и так сколько угодно."""
+    def script(sw):
+        _physical("ghbdtn |", sw.km, 0, delay=0.06)       # привет → ghbdtn
+        _physical("|", sw.km, 0)                          # → привет
+        _physical("|", sw.km, 0)                          # → ghbdtn
+    text = _live(script)
+    assert text == "ghbdtn", text
+
+
+def test_live_manual_before_space_kept():
+    """Слово, переведённое клавишей до пробела, автомат на пробеле не возвращает."""
+    def script(sw):
+        _physical("test|", sw.km, 0, delay=0.06)          # test → еуые
+        _physical(" ", sw.km, 0)
+    text = _live(script)
+    assert text == "еуые", text
+
+
+def test_live_typo():
+    def script(sw):
+        sw.cfg["spellcheck"] = True
+        _physical("ghdbtn ", sw.km, 0, delay=0.06)        # «првиет» в английской раскладке
+    text = _live(script)
+    assert text == "привет", text
 
 
 if __name__ == "__main__":

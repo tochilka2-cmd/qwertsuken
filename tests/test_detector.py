@@ -118,6 +118,24 @@ def test_ukrainian_if_dictionary_installed():
     assert run(s, UA, EN) == s
 
 
+def test_typo_fixed():
+    d = Detector(KM, DICTS)
+    for typed, lang, want in [("првиет", RU, "привет"), ("спсибо", RU, "спасибо"),
+                              ("клавиатрура", RU, "клавиатура"), ("recieve", EN, "receive"),
+                              ("keybaord", EN, "keyboard"), ("првиет,", RU, "привет,")]:
+        r = d.fix_typo(KM.keys_for(typed, lang), lang)
+        assert r and r[1] == want, (typed, r and r[1])
+
+
+def test_typo_left_alone():
+    d = Detector(KM, DICTS)
+    for typed, lang in [("привет", RU), ("pleas", EN), ("helo", EN), ("Првиет", RU),
+                        ("капец", RU), ("кринж", RU), ("async", EN), ("google.com", EN)]:
+        assert d.fix_typo(KM.keys_for(typed, lang), lang) is None, typed
+    d.exceptions.add("првиет")
+    assert d.fix_typo(KM.keys_for("првиет", RU), RU) is None
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in list(globals().items()):
