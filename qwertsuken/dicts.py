@@ -72,6 +72,27 @@ class Dictionary:
             self._check = d.lookup
         self._cache = {}
         self.bigrams = BigramModel.from_dic(base + ".dic")
+        self._ranks = None
+
+    def rank(self, word):
+        """Место слова в частотном списке (0 — самое частое) или None, если его там нет
+        (или списка для языка нет)."""
+        if self._ranks is None:
+            self._ranks = {}
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "freq", self.lang + ".txt.gz")
+            try:
+                import gzip
+                with gzip.open(path, "rt", encoding="utf-8") as f:
+                    for i, line in enumerate(f):
+                        self._ranks.setdefault(line.strip().replace("ё", "е"), i)
+            except OSError:
+                pass
+        return self._ranks.get(word.lower().replace("ё", "е"))
+
+    @property
+    def has_ranks(self):
+        self.rank("")
+        return bool(self._ranks)
 
     def known(self, word):
         if not word:

@@ -178,6 +178,8 @@ class Detector:
             return None
         if self.known(lang, word):
             return None
+        if self.dicts[lang].rank(word) is not None:
+            return None          # слова нет в словаре, но им пользуются («капец», «норм»)
         letters = [kc for kc in self.km.letter_keys() if self.km.char(kc, group).isalpha()]
         mid = list(keys[i0:j0])
 
@@ -189,10 +191,8 @@ class Detector:
             for i in range(n):                          # соседняя клавиша вместо нужной
                 for kc in self.km.neighbors(mid[i][0]):
                     yield 1, mid[:i] + [(kc, False)] + mid[i + 1:]
-            for i in range(1, n - 1):                   # лишняя буква внутри слова:
-                near = (mid[i - 1][0], mid[i + 1][0])        # задета соседняя или нажата дважды
-                if mid[i][0] in near or any(mid[i][0] in self.km.neighbors(k) for k in near):
-                    yield 1, mid[:i] + mid[i + 1:]
+            for i in range(1, n - 1):                   # лишняя буква внутри слова
+                yield 1, mid[:i] + mid[i + 1:]
             for i in range(n + 1):                      # пропущенная буква
                 for kc in letters:
                     yield 2, mid[:i] + [(kc, False)] + mid[i:]
@@ -206,11 +206,32 @@ class Detector:
                 found[w] = (rank, v)
         if not found:
             return None
-        if len(found) != 1:
-            return None          # несколько вариантов («pleas»: please, plead) — не угадываем
-        w = next(iter(found))
+        w = self._pick_typo(lang, list(found))
+        if w is None:
+            return None
         new_keys = list(keys[:i0]) + found[w][1] + list(keys[j0:])
         return new_keys, self.km.render(new_keys, group)
+
+    def _pick_typo(self, lang, words):
+        """Из вариантов исправления выбрать слово по частоте.
+
+        Есть частотный список: берём самое частое, если оно в списке и заметно частее
+        второго («привиет»: «привет» — да, «приврет» — редкое). Списка нет — только
+        единственный вариант."""
+        d = self.dicts[lang]
+        if len(words) == 1 and (lang != "en" or d.rank(words[0]) is not None):
+            # вариант один («клавиатрура» → «клавиатура»); в английском — только частое
+            # слово, иначе страдают термины из программирования (utils → utile)
+            return words[0]
+        if not d.has_ranks:
+            return None
+        ranked = sorted((d.rank(w) if d.rank(w) is not None else 10 ** 9, w) for w in words)
+        best_rank, best = ranked[0]
+        if best_rank >= 10 ** 9:
+            return None                  # ни одного употребительного слова — не трогаем
+        if len(ranked) > 1 and ranked[1][0] < 3 * best_rank + 100:
+            return None                  # два похожих по частоте варианта — не угадываем
+        return best
 
     def convert_text(self, text):
         """Перевод произвольного текста (выделения) в другую раскладку.

@@ -11,6 +11,8 @@ install -d "$ROOT/usr/lib/$PKG/$PKG/icons" "$ROOT/usr/bin" "$ROOT/usr/share/appl
            "$ROOT/usr/share/icons/hicolor/scalable/apps" "$ROOT/usr/share/doc/$PKG" "$ROOT/usr/share/man/man1"
 install -m644 qwertsuken/*.py "$ROOT/usr/lib/$PKG/$PKG/"
 install -m644 qwertsuken/icons/*.svg "$ROOT/usr/lib/$PKG/$PKG/icons/"
+install -d "$ROOT/usr/lib/$PKG/$PKG/freq"
+install -m644 qwertsuken/freq/*.txt.gz qwertsuken/freq/README.md "$ROOT/usr/lib/$PKG/$PKG/freq/"
 install -m644 qwertsuken/icons/qwertsuken.svg "$ROOT/usr/share/icons/hicolor/scalable/apps/qwertsuken.svg"
 
 cat > "$ROOT/usr/bin/$PKG" <<'SH'
@@ -38,7 +40,9 @@ Keywords=keyboard;layout;switcher;punto;раскладка;клавиатура;
 DESK
 chmod 644 "$ROOT/usr/share/applications/$PKG.desktop"
 
-install -m644 LICENSE "$ROOT/usr/share/doc/$PKG/copyright"
+{ cat LICENSE; printf '\n\nqwertsuken/freq/*.txt.gz — частотные списки слов:\n'; cat qwertsuken/freq/README.md; } \
+  > "$ROOT/usr/share/doc/$PKG/copyright"
+chmod 644 "$ROOT/usr/share/doc/$PKG/copyright"
 { echo "$PKG ($VER) unstable; urgency=low"; echo; echo "  * Release $VER, see https://github.com/tochilka2-cmd/qwertsuken/releases"; echo
   echo " -- vik <tochilka2-cmd@users.noreply.github.com>  $(date -R)"; } | gzip -9n > "$ROOT/usr/share/doc/$PKG/changelog.gz"
 gzip -9n < packaging/qwertsuken.1 > "$ROOT/usr/share/man/man1/$PKG.1.gz"

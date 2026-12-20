@@ -9,6 +9,7 @@ python packaging\fetch_dicts.py dicts
 python -m PyInstaller --noconfirm --clean --windowed --name Qwertsuken `
   --icon packaging\windows\qwertsuken.ico `
   --add-data "qwertsuken\icons;qwertsuken\icons" `
+  --add-data "qwertsuken\freq;qwertsuken\freq" `
   --add-data "dicts;dicts" `
   --hidden-import pystray._win32 `
   --collect-submodules spylls `
