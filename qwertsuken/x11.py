@@ -78,11 +78,14 @@ class Output:
         self.request_group(group)
         return self.wait_group(group, wait)
 
-    def is_down(self, keycode):
-        """Клавиша сейчас зажата (по данным сервера)."""
+    def down_keys(self):
+        """Коды клавиш, зажатых сейчас (по данным сервера)."""
         buf = ctypes.create_string_buffer(32)
         _x11.XQueryKeymap(self.dpy, buf)
-        return bool(buf.raw[keycode >> 3] & (1 << (keycode & 7)))
+        return {i * 8 + b for i, byte in enumerate(buf.raw) for b in range(8) if byte >> b & 1}
+
+    def is_down(self, keycode):
+        return keycode in self.down_keys()
 
     def wait_up(self, keycodes, wait=0.4):
         """Дождаться, пока клавиши отпустят. False — не дождались."""
@@ -335,8 +338,8 @@ class IBusGuard:
     """Cinnamon 6 при входе сам запускает ibus-daemon (даже при im-config none).
     IBus обрабатывает нажатия в программах асинхронно и переставляет буквы
     исправления. Если в нём только раскладки xkb (нет китайского, японского…),
-    он не нужен — останавливаем. Следим минуту после старта: Cinnamon может
-    запустить его позже нас."""
+    он не нужен — останавливаем. Следим всё время: Cinnamon запускает IBus снова
+    каждый раз, когда перезапускается сам."""
 
     @staticmethod
     def only_xkb():
@@ -360,14 +363,24 @@ class IBusGuard:
                               capture_output=True).returncode == 0
 
     @classmethod
-    def watch(cls, enabled, log, seconds=90):
+    def _step(cls, enabled, log):
+        import subprocess
+        if enabled() and cls.running() and cls.only_xkb():
+            subprocess.run(["ibus", "exit"], capture_output=True, timeout=10)
+            log("IBus остановлен: он переставляет буквы при исправлении")
+
+    @classmethod
+    def watch(cls, enabled, log):
         """В отдельном потоке: пока enabled() — останавливать ibus-daemon."""
-        import subprocess, threading
+        import subprocess
+
         def loop():
-            end = time.monotonic() + seconds
-            while time.monotonic() < end:
-                if enabled() and cls.running() and cls.only_xkb():
-                    subprocess.run(["ibus", "exit"], capture_output=True, timeout=10)
-                    log("IBus остановлен: он переставляет буквы при исправлении")
-                time.sleep(3)
+            start = time.monotonic()
+            while True:
+                try:
+                    cls._step(enabled, log)
+                except (OSError, subprocess.SubprocessError) as e:
+                    log(f"не удалось остановить IBus: {e!r}")
+                # сразу после входа — чаще, потом достаточно изредка
+                time.sleep(3 if time.monotonic() - start < 90 else 10)
         threading.Thread(target=loop, name="ibus-guard", daemon=True).start()

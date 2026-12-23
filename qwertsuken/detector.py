@@ -60,6 +60,11 @@ class Detector:
         d = self.dicts.get(lang)
         return bool(d and d.known(word))
 
+    def _rank(self, lang, word):
+        """Место в частотном списке; слова не из списка — в самый конец."""
+        r = self.dicts[lang].rank(word)
+        return 60000 if r is None else r
+
     def classify(self, keys, group):
         """Язык набранного слова как есть (для истории), или None."""
         lang = self.km.lang(group)
@@ -97,8 +102,15 @@ class Detector:
                 break
             cur = core(self.km.render(keys, group))
             alt = core(self.km.render(keys, decision.group))
-            if cur and self.known(self.km.lang(group), cur):
-                break
+            if self.km.render(keys, group).lower() in self.exceptions:
+                break            # перевод этого слова уже отменили
+            raw = self.km.render(keys, group)
+            cur_lang = self.km.lang(group)
+            if cur_lang == "en" and raw[0] in ",;]":
+                cur = None       # «,s» — точно не английское слово
+            if cur and self.known(cur_lang, cur) and not (
+                    len(cur) > 1 and alt and self._rank(decision.lang, alt) < self._rank(cur_lang, cur)):
+                break            # это настоящее слово, и более частое, чем его «перевод»
             if not alt or alt.lower() in self.exceptions or not self.known(decision.lang, alt):
                 break
             count += 1
@@ -136,11 +148,22 @@ class Detector:
 
         if valid:
             lang, g, w, _ = valid[0]
+            if len(w) <= 2 and any(c.isdigit() for c in cur_text):
+                return None      # «20th», «5th» — не «ер»
+            if cur_lang == "en" and len(cur_text) > 1 and self._rank(lang, w) < 60000 and (
+                    cur_text[0] in ",;]" or (cur_text[-1] in "[`" and cur_text[0] != "`")):
+                # английское слово так не начинается и не кончается: «,s» — «бы», «b[» — «их»
+                return Decision(g, lang, w, "знаки")
             if not cur_ok:
                 if n == 1 and ctx != lang:
                     return None  # одна буква без контекста — слишком рискованно
                 return Decision(g, lang, w, "словарь")
-            # оба варианта — настоящие слова: меняем только короткие и только по контексту
+            # оба варианта — настоящие слова: решает, какое из них употребительнее
+            if self.dicts[cur_lang].has_ranks and self.dicts[lang].has_ranks:
+                factor, extra = {lang: (2, 0), cur_lang: (30, 300)}.get(ctx, (8, 100))
+                if n > 1 and self._rank(lang, w) * factor + extra < self._rank(cur_lang, cur):
+                    return Decision(g, lang, w, "частота")
+                return None
             if n <= 3 and ctx == lang and cur_lang != ctx:
                 return Decision(g, lang, w, "контекст")
             return None

@@ -118,6 +118,28 @@ def test_ukrainian_if_dictionary_installed():
     assert run(s, UA, EN) == s
 
 
+def test_frequent_words_not_skipped():
+    """Частое слово не уступает случайному сокращению из чужого словаря (мы = vs, за = pf)."""
+    for w in "мы за же где ну бы их ещё без вид эту хлеб".split():
+        r = Detector(KM, DICTS).decide(KM.keys_for(w, RU), EN)
+        assert r and r.word == w, (w, r)
+    for ctx in ((), ("en", "en"), ("ru", "ru")):
+        for w in "the it. in if but here he, key. next be, by; 20th [x] `to`".split():
+            d = Detector(KM, DICTS)
+            for lang in ctx:
+                d.note_word(lang)
+            assert d.decide(KM.keys_for(w, EN), EN) is None, (w, ctx)
+
+
+def test_undone_word_not_taken_along():
+    d = Detector(KM, DICTS)
+    prev, cur = KM.keys_for("cnjk", EN), KM.keys_for("lheu", EN)
+    dec = d.decide(cur, EN)
+    assert d.retro_count([(prev, EN)], dec) == 1
+    d.exceptions.add("cnjk")
+    assert d.retro_count([(prev, EN)], dec) == 0
+
+
 def test_typo_fixed():
     d = Detector(KM, DICTS)
     for typed, lang, want in [("првиет", RU, "привет"), ("спсибо", RU, "спасибо"),
