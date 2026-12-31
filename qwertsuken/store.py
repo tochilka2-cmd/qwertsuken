@@ -29,6 +29,15 @@ SOCKET_FILE = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.dirname(
 ICON_PNG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", "qwertsuken.png")
 ICON_OFF_PNG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", "qwertsuken-off.png")
 ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", "qwertsuken.svg")
+def layout_icon(layout, enabled=True, ext="svg"):
+    """Значок с раскладкой (us, ru, ua…); для незнакомой раскладки — обычный значок."""
+    code = {"us": "en", "gb": "en", "ru": "ru", "ua": "ua"}.get(layout)
+    if code is None:
+        return {"svg": (ICON_OFF, ICON), "png": (ICON_OFF_PNG, ICON_PNG)}[ext][bool(enabled)]
+    return os.path.join(os.path.dirname(ICON_PNG), f"layout-{code}{'' if enabled else '-off'}.{ext}")
+
+
+LAYOUT_NAMES = {"us": "английская", "gb": "английская", "ru": "русская", "ua": "украинская"}
 ICON_OFF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", "qwertsuken-off.svg")
 
 DEFAULT_CONFIG = {

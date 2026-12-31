@@ -30,6 +30,33 @@ def test_keymap_chars():
     assert km.is_text_key(0x1A) and not km.is_text_key(0x39)   # [ / х — да, пробел — нет
 
 
+def test_layout_icons():
+    """Значок в трее: картинка есть для каждой раскладки, и окно приложения её определяет."""
+    from qwertsuken import store
+    for lay in ("us", "ru", "ua", "xx"):
+        for on in (True, False):
+            assert os.path.exists(store.layout_icon(lay, on, "png")), lay
+    from qwertsuken.win.app import App
+    from qwertsuken.win.engine import WinSwitcher
+    sw = WinSwitcher()
+    sw.km = WinKeymap(HKLS)
+    app, seen = App(sw), []
+    app._start_tray()
+    assert app.tray, "значок не создан"
+    app._refresh_tray = lambda: seen.append(app.layout)
+    app.root.deiconify()
+    app.root.update()
+    app.root.focus_force()
+    for hkl, want in ((HKLS[1], "ru"), (HKLS[2], "ua"), (HKLS[0], "us")):
+        api.user32.ActivateKeyboardLayout(api.HKL(hkl), 0)
+        app.root.update()
+        app._watch_layout()
+        assert app.layout == want, (app.layout, want)
+    print("значок:", seen)
+    app.tray.stop()
+    app.root.destroy()
+
+
 def test_parse_accel():
     from qwertsuken.win.engine import accel_label, parse_accel
     assert parse_accel("<Super><Shift>v") == (api.MOD_WIN | api.MOD_SHIFT, ord("V"))

@@ -30,7 +30,7 @@ jobs:
       - name: Detector tests (spylls)
         run: python tests/test_detector.py; if ($LASTEXITCODE) { exit 1 }; python tests/test_cliphistory.py
       - name: Windows keymap tests
-        run: python tests/test_windows.py test_keymap_chars test_parse_accel
+        run: python tests/test_windows.py test_keymap_chars test_parse_accel test_layout_icons
       - name: Live typing test
         continue-on-error: true
         run: python tests/test_windows.py test_live_correction test_live_undo_repeats test_live_manual_before_space_kept test_live_typo

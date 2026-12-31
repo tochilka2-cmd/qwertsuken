@@ -66,11 +66,20 @@ def run_tray(sw, show_settings_now=False):
     icon = XApp.StatusIcon()
     icon.set_name("qwertsuken")
 
+    from .x11 import GroupWatcher
+    try:
+        watcher = GroupWatcher(lambda group: refresh())
+    except Exception as e:      # значок без раскладки лучше, чем никакого
+        watcher = None
+        print("qwertsuken: не слежу за раскладкой:", repr(e), flush=True)
+
     def refresh():
-        icon.set_icon_name(store.ICON if sw.enabled else store.ICON_OFF)
-        icon.set_tooltip_text("Qwertsuken: " + ("включён" if sw.enabled else "выключен")
+        g = watcher.group if watcher else -1
+        layout = sw.km.layouts[g] if 0 <= g < len(sw.km.layouts) else None
+        icon.set_icon_name(store.layout_icon(layout, sw.enabled))
+        icon.set_tooltip_text("Раскладка: " + store.LAYOUT_NAMES.get(layout, layout or "неизвестна")
+                              + "\nQwertsuken: " + ("включён" if sw.enabled else "выключен")
                               + "\nPause или двойной Shift — исправить/отменить слово")
-        icon.set_label("" if sw.enabled else "выкл")
         item_toggle.handler_block(h)
         item_toggle.set_active(sw.enabled)
         item_toggle.handler_unblock(h)

@@ -80,6 +80,8 @@ class App:
         sw.on_clip_hotkey = lambda: self.call(self.show_popup)
         sw.option_listeners.append(lambda k, v: self.call(lambda: self._on_option(k, v)))
         self.tray = None
+        self._refresh_tray = None
+        self.layout = self._current_layout()
 
     # потокобезопасный вызов в окне
     def call(self, fn):
@@ -92,6 +94,7 @@ class App:
         except queue.Empty:
             pass
         self._watch_clipboard()
+        self._watch_layout()
         self.root.after(100, self._poll)
 
     def _set_icon(self, win):
@@ -122,8 +125,13 @@ class App:
         except ImportError as e:
             print("qwertsuken: трей недоступен:", e, flush=True)
             return
-        on_img, off_img = Image.open(store.ICON_PNG), Image.open(store.ICON_OFF_PNG)
-        sw = self.sw
+        sw, images = self.sw, {}
+
+        def image():
+            path = store.layout_icon(self.layout, sw.enabled, "png")
+            if path not in images:
+                images[path] = Image.open(path)
+            return images[path]
 
         def toggle(icon, item):
             sw.set_enabled(not sw.enabled)
@@ -137,14 +145,30 @@ class App:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Выход", lambda i, it: self.call(self.quit)),
         )
-        self.tray = pystray.Icon("qwertsuken", on_img if sw.enabled else off_img, "Qwertsuken", menu)
+        self.tray = pystray.Icon("qwertsuken", image(), "Qwertsuken", menu)
 
         def refresh():
-            self.tray.icon = on_img if sw.enabled else off_img
-            self.tray.title = "Qwertsuken — " + ("включён" if sw.enabled else "выключен")
+            self.tray.icon = image()
+            self.tray.title = ("Qwertsuken — " + ("включён" if sw.enabled else "выключен")
+                               + ", раскладка: " + store.LAYOUT_NAMES.get(self.layout, "неизвестна"))
             self.tray.update_menu()
+        self._refresh_tray = refresh
         sw.listeners.append(refresh)
         threading.Thread(target=self.tray.run, name="tray", daemon=True).start()
+
+    def _current_layout(self):
+        """Раскладка активного окна: us, ru, ua… (None — незнакомая)."""
+        g = self.sw.km.group_of(api.window_hkl())
+        return self.sw.km.layouts[g] if g is not None else None
+
+    def _watch_layout(self):
+        if not api.foreground():
+            return                  # окна как раз переключаются
+        layout = self._current_layout()
+        if layout != self.layout:
+            self.layout = layout
+            if self._refresh_tray:
+                self._refresh_tray()
 
     # --- история буфера ---------------------------------------------------------
     @property

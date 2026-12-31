@@ -20,6 +20,11 @@ _x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
 _x11.XkbLockGroup.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint]
 _x11.XkbGetState.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p]
 _x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+_x11.XkbSelectEventDetails.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint,
+                                       ctypes.c_ulong, ctypes.c_ulong]
+_x11.XConnectionNumber.argtypes = [ctypes.c_void_p]
+_x11.XPending.argtypes = [ctypes.c_void_p]
+_x11.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
 _xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
 
 XKB_USE_CORE_KBD = 0x100
@@ -105,6 +110,43 @@ class Output:
 
     def sync(self):
         _x11.XSync(self.dpy, 0)
+
+
+class GroupWatcher:
+    """Сообщает о смене раскладки: on_change(группа) в потоке GLib. Сигнал шлёт X-сервер."""
+
+    def __init__(self, on_change):
+        from gi.repository import GLib
+        self.on_change = on_change
+        self.dpy = _x11.XOpenDisplay(None)
+        if not self.dpy:
+            raise RuntimeError("нет X-дисплея")
+        state_notify, group_mask = 2, 1 << 4      # XkbStateNotify, XkbGroupStateMask
+        _x11.XkbSelectEventDetails(self.dpy, XKB_USE_CORE_KBD, state_notify, group_mask, group_mask)
+        _x11.XFlush(self.dpy)
+        self.group = self._read()
+        GLib.unix_fd_add_full(GLib.PRIORITY_DEFAULT, _x11.XConnectionNumber(self.dpy),
+                              GLib.IOCondition.IN, self._ready)
+
+    def _read(self):
+        st = _XkbState()
+        _x11.XkbGetState(self.dpy, XKB_USE_CORE_KBD, ctypes.byref(st))
+        return st.group
+
+    def _ready(self, *_):
+        buf = ctypes.create_string_buffer(24 * ctypes.sizeof(ctypes.c_long))     # XEvent
+        while _x11.XPending(self.dpy):
+            _x11.XNextEvent(self.dpy, buf)
+        # ответ XkbGetState мог принести с собой новые события — дочитываем до пустой очереди
+        while True:
+            group = self._read()
+            if not _x11.XPending(self.dpy):
+                break
+            _x11.XNextEvent(self.dpy, buf)
+        if group != self.group:
+            self.group = group
+            self.on_change(group)
+        return True
 
 
 class Query:
