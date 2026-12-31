@@ -150,6 +150,59 @@ def test_typo_fixed():
         assert r and r[1] == want, (typed, r and r[1])
 
 
+def test_typo_prefers_frequent_word():
+    """Вариантов исправления несколько — берётся самое частое слово (0.7.1).
+
+    «привиет»: лишняя «и» → «привет», но «и» соседняя с «р» → «приврет» (тоже словарное).
+    Остальные — та же развилка: лишняя буква против соседней клавиши (или двух
+    соседних замен), и редкий вариант не должен выигрывать."""
+    d = Detector(KM, DICTS)
+    for typed, lang, want in [
+            ("привиет", RU, "привет"),     # не «приврет»
+            ("пирвет", RU, "привет"),      # перестановка; не «пирует»
+            ("чтолбы", RU, "чтобы"),       # не «столбы» (ч→с)
+            ("пгочему", RU, "почему"),     # не «прочему» (г→р)
+            ("большне", RU, "больше"),     # не «большее» (н→е)
+            ("можнет", RU, "может"),       # не «монет», не «пожнет»
+            ("хорошео", RU, "хорошо"),     # не «хорошего», не «хорошел»
+            ("wierd", EN, "weird"),        # не «wired»
+            ("sporry", EN, "sorry"),       # не «sporty» (r→t)
+            ("coupld", EN, "could"),       # не «couple» (d→e), не «coupled»
+            ("woeld", EN, "world"),        # не «wield»
+            ("couled", EN, "could")]:      # не «fouled», «coiled», «coupled»
+        r = d.fix_typo(KM.keys_for(typed, lang), lang)
+        assert r and r[1] == want, (typed, r and r[1])
+
+
+def test_typo_similar_frequency_left_alone():
+    """Варианты похожи по частоте — не угадываем, слово не трогаем."""
+    d = Detector(KM, DICTS)
+    for typed, lang in [("знаешт", RU),    # «знаешь» или «знает»
+                        ("worls", EN)]:     # «world» или «works»
+        assert d.fix_typo(KM.keys_for(typed, lang), lang) is None, typed
+
+
+def test_pick_typo_by_frequency():
+    """Выбор среди готовых вариантов: только частотные списки, без hunspell и раскладок."""
+    d = Detector(KM, DICTS)
+    if not all(DICTS[l].has_ranks for l in ("ru", "en")):
+        print("     (частотных списков нет — пропуск)")
+        return
+    for lang, words, want in [
+            ("ru", ["приврет", "привет"], "привет"),
+            ("ru", ["привет", "приврет", "привит"], "привет"),
+            ("ru", ["столбы", "чтобы"], "чтобы"),
+            ("en", ["wired", "weird"], "weird"),
+            ("en", ["sporty", "sorry"], "sorry"),
+            ("ru", ["знает", "знаешь"], None),       # похожая частота
+            ("en", ["works", "world"], None),
+            ("ru", ["приврет", "привит"], None),     # ни одного частого слова
+            ("en", ["utile"], None),                 # en: единственный, но редкий
+            ("ru", ["приврет"], "приврет")]:         # ru: единственный вариант берём
+        assert d._pick_typo(lang, words) == want, (words, d._pick_typo(lang, words))
+        assert d._pick_typo(lang, list(reversed(words))) == want, ("порядок", words)
+
+
 def test_typo_left_alone():
     d = Detector(KM, DICTS)
     for typed, lang in [("привет", RU), ("pleas", EN), ("helo", EN), ("Првиет", RU),
